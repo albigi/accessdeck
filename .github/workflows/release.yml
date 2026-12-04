@@ -1,5 +1,6 @@
 name: Release
 
+# Push a tag like v1.2.3 (or v1.2.3-beta.1) to publish a GitHub release with portable, self-contained executables.
 on:
   push:
     tags: ['v*']
@@ -17,26 +18,43 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Version from tag
+        id: version
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'.Substring(1)
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw "Tag '${{ github.ref_name }}' is not v<major>.<minor>.<patch>[-prerelease]." }
+          "value=$version" >> $env:GITHUB_OUTPUT
+          "prerelease=$(if ($version.Contains('-')) { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
+
       - name: Test
         run: dotnet test AccessDeck.slnx --configuration Release
 
       - name: Publish
         shell: pwsh
         run: |
-          $version = '${{ github.ref_name }}'.TrimStart('v')
+          $version = '${{ steps.version.outputs.value }}'
           New-Item -ItemType Directory artifacts | Out-Null
           foreach ($rid in 'win-x64', 'win-arm64') {
-            $out = "publish/$rid"
-            dotnet publish src/AccessDeck -c Release -r $rid --self-contained -o $out "-p:Version=$version"
+            dotnet publish src/AccessDeck -c Release -r $rid -o "publish/$rid" "-p:Version=$version"
             if ($LASTEXITCODE) { throw "publish $rid failed" }
-            Copy-Item README.md, LICENSE, accessdeck.example.json, accessdeck.schema.json $out
-            Copy-Item scripts "$out/scripts" -Recurse
-            Compress-Archive -Path "$out/*" -DestinationPath "artifacts/accessdeck-$version-$rid.zip"
+            Copy-Item "publish/$rid/accessdeck.exe" "artifacts/accessdeck-$rid.exe"
           }
-          Get-FileHash artifacts/*.zip -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
-            Set-Content artifacts/SHA256SUMS.txt
+          & "publish/win-x64/accessdeck.exe" --version
+          if ($LASTEXITCODE) { throw 'smoke test failed' }
+
+          New-Item -ItemType Directory publish/scripts | Out-Null
+          Copy-Item scripts/*, accessdeck.example.json, accessdeck.schema.json, LICENSE publish/scripts
+          Compress-Archive -Path publish/scripts/* -DestinationPath artifacts/accessdeck-scripts.zip
+
+          Get-ChildItem artifacts | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content artifacts/SHA256SUMS.txt
 
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" artifacts/* --generate-notes --title "AccessDeck ${{ github.ref_name }}"
+        shell: pwsh
+        run: |
+          $ghArgs = @('${{ github.ref_name }}') + (Get-ChildItem artifacts -File).FullName + @('--generate-notes', '--title', 'AccessDeck ${{ github.ref_name }}')
+          if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $ghArgs += '--prerelease' }
+          gh release create @args

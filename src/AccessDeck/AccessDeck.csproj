@@ -8,6 +8,16 @@
     <Description>Terminal cockpit for Microsoft Entra PIM role activation and Temporary Access Passes.</Description>
   </PropertyGroup>
 
+  <!-- Publishing for a runtime (dotnet publish -r win-x64) yields one self-contained accessdeck.exe; no .NET install needed. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>embedded</DebugType>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Azure.Identity" />
     <PackageReference Include="Azure.Identity.Broker" />

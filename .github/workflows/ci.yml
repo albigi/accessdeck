@@ -52,7 +52,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Publish
-        run: dotnet publish src/AccessDeck -c Release -r win-x64 --self-contained -o publish
+        run: dotnet publish src/AccessDeck -c Release -r win-x64 -o publish
 
       - name: Smoke test
         shell: pwsh
@@ -61,6 +61,8 @@ jobs:
           if ($LASTEXITCODE) { throw "--version failed" }
           ./publish/accessdeck.exe --help | Out-Null
           if ($LASTEXITCODE) { throw "--help failed" }
+          $files = @(Get-ChildItem publish -File -Exclude *.pdb)
+          if ($files.Count -ne 1) { throw "Expected a single accessdeck.exe, got: $($files.Name -join ', ')" }
 
   scripts:
     name: PowerShell scripts
