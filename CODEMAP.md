@@ -2,7 +2,8 @@
 
 Navigation index of AccessDeck for people and coding agents: what each component does, what it depends on, and where to
 make a given change. Paths are repo-relative. Upkeep rules are in [AGENTS.md](AGENTS.md#keeping-shared-knowledge-current);
-`pwsh .github/scripts/Test-CodeMap.ps1` checks that this file matches the tree.
+`pwsh .github/scripts/Test-CodeMap.ps1` checks that every code file under `src/` is mapped and every path named here
+exists. After a push to `main` that touches `src/`, the `Code map sync` agentic workflow proposes a PR for any drift.
 
 ## Graph
 
@@ -54,7 +55,10 @@ scripts/*.ps1 ─> scripts/AccessDeck.Common.psm1         (config lookup, Graph/
 Repo plumbing: `AccessDeck.slnx` (solution), `Directory.Build.props` (version, optional git-ignored `Directory.Build.local.props`),
 `Directory.Packages.props` (central package versions), `nuget.config`, `accessdeck.schema.json` / `accessdeck.example.json`
 (config schema and example; the example is loaded by a test), `.github/workflows/ci.yml` (build/test on Windows + Linux,
-single-file publish smoke test, script parse + PSScriptAnalyzer, code map check), `.github/workflows/release.yml`
+single-file publish smoke test, script parse + PSScriptAnalyzer), `.github/workflows/codemap.yml` (code map gate, only
+on `src/` and map changes), `.github/workflows/codemap-sync.md` (gh-aw agent that opens a `[codemap]` PR after `src/`
+pushes to `main`; compiled to `.github/workflows/codemap-sync.lock.yml`, needs the `COPILOT_GITHUB_TOKEN` secret),
+`.githooks/pre-commit` (opt-in local gate), `.github/workflows/release.yml`
 (tag `v*` → exes, scripts zip, checksums), `docs/` (user documentation, linked from `README.md`).
 
 ## Flows

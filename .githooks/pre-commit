@@ -1,0 +1,9 @@
+#!/bin/sh
+# Blocks a commit that touches src/ while CODEMAP.md is out of date.
+# Enable once per clone: git config core.hooksPath .githooks   (bypass a single commit with --no-verify)
+git diff --cached --name-only | grep -q '^src/' || exit 0
+command -v pwsh >/dev/null 2>&1 || { echo "pre-commit: pwsh not found, skipping code map check" >&2; exit 0; }
+pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/.github/scripts/Test-CodeMap.ps1" || {
+  echo "pre-commit: update CODEMAP.md (see AGENTS.md), or commit with --no-verify and let 'Code map sync' open a PR." >&2
+  exit 1
+}

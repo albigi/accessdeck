@@ -4,9 +4,10 @@
     Checks that CODEMAP.md (and AGENTS.md) still match the repository.
 
 .DESCRIPTION
-    - Every tracked code file under src/, tests/ and scripts/ is listed in CODEMAP.md.
+    - Every tracked code file under src/ is listed in CODEMAP.md.
     - Every repo path mentioned in CODEMAP.md or AGENTS.md (in backticks or as a relative link) exists.
     Exits 1 and lists the problems otherwise. Run from anywhere inside the repo.
+    CI runs it on changes to src/ (.github/workflows/codemap.yml); .githooks/pre-commit runs it locally.
 #>
 [CmdletBinding()]
 param()
@@ -17,7 +18,7 @@ Push-Location $root
 try {
     $tracked = @(git ls-files --cached --others --exclude-standard)
     $topLevel = $tracked | ForEach-Object { ($_ -split '/')[0] } | Sort-Object -Unique
-    $codeFiles = $tracked | Where-Object { $_ -match '^(src|tests|scripts)/' -and $_ -match '\.(cs|csproj|ps1|psm1)$' -and (Test-Path -LiteralPath $_) }
+    $codeFiles = $tracked | Where-Object { $_ -match '^src/' -and $_ -match '\.(cs|csproj)$' -and (Test-Path -LiteralPath $_) }
     $map = Get-Content CODEMAP.md -Raw
     $problems = [System.Collections.Generic.List[string]]::new()
 

@@ -43,5 +43,7 @@ same change as the code:
   that cost you time.
 - **Stay terse.** Describe purpose and relationships, not implementation details. Edit or delete stale lines rather than
   appending. No change logs, dates or session notes.
-- Run `pwsh .github/scripts/Test-CodeMap.ps1` before finishing. CI fails if a code file is missing from the map or the
-  map names a path that no longer exists.
+- Run `pwsh .github/scripts/Test-CodeMap.ps1` before finishing. CI fails on `src/` changes if a code file is missing from
+  the map or the map names a path that no longer exists. Semantic drift that slips through is picked up after merge by
+  the `Code map sync` workflow (`.github/workflows/codemap-sync.md`); after editing it, run `gh aw compile codemap-sync`
+  and commit the `.lock.yml` with it.
