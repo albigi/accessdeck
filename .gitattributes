@@ -8,3 +8,6 @@
 *.props text eol=lf
 *.csproj text eol=lf
 *.slnx text eol=lf
+
+.github/workflows/*.lock.yml linguist-generated=true
+.githooks/* text eol=lf

@@ -81,6 +81,10 @@ jobs:
           }
           if ($failed) { exit 1 }
 
+      - name: Git hooks syntax
+        shell: bash
+        run: for f in .githooks/*; do sh -n "$f"; done
+
       - name: PSScriptAnalyzer
         shell: pwsh
         run: |

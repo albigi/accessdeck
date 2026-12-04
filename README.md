@@ -1,32 +1,15 @@
 # AccessDeck
 
 [![CI](https://github.com/albigi/accessdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/albigi/accessdeck/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/albigi/accessdeck?include_prereleases)](https://github.com/albigi/accessdeck/releases)
+[![Release](https://img.shields.io/github/v/release/albigi/accessdeck?include_prereleases&sort=semver)](https://github.com/albigi/accessdeck/releases)
 
-**A terminal cockpit for Microsoft Entra privileged access.** One portable `.exe`, no install.
+**A Windows terminal app featuring a cockpit for Microsoft Entra ID privileged access.**
 
 - **PIM roles**: see every directory (Entra ID) and Azure role you are eligible for, which ones are active and for how long, and activate or deactivate several at once.
 - **Temporary Access Passes**: track users, see whether each has a TAP and until when, and issue or delete TAPs in bulk.
 
-```
-┌┤AccessDeck├────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ you@contoso.com │ Graph ● ARM ● │ refreshed 10:41:54                                                               │
-│ ▸ PIM roles   Temporary Access Pass   Tab ⇄ switch tab                                                             │
-│╭┤Eligible roles (7: 5 directory, 2 Azure) · ● 1 active · ○ 6 not active · 2 checked├──────────────────────────────╮│
-││    State                  ★ Type      Role                          Scope             Policy                     ││
-││[x] ○ not active           ★ Directory Application Administrator     Tenant            max 4h, justif.            ││
-││[ ] ● ACTIVE · 3h 11m left ★ Directory User Administrator            Tenant            max 8h, justif.            ││
-││[ ] ◐ awaiting approval      Directory Privileged Role Administrator Tenant            max 2h, approval, justif.  ││
-││[x] ○ not active           ★ Azure     Owner                         Contoso-Dev (sub) max 8h, justif.            ││
-││⟦ Activate ⟧  ⟦ ★ Favorites ⟧  ⟦ Clear checks ⟧  ⟦ Refresh ⟧ Directory  Azure  ● active  ◐ requested  ○ not active││
-│╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯│
-│╭┤Active roles (2: 2 directory, 0 Azure) · 1 PIM activation(s), 1 permanent├───────────────────────────────────────╮│
-││[ ] Directory User Administrator Tenant PIM activation    Thu 21:41  Fri 01:53  3h 11m                            ││
-││⟦ Deactivate ⟧  ⟦ Refresh ⟧                                                                                       ││
-│╭┤Activity├────────────────────────────────────────────────────────────────────────────────────────────────────────╮│
-││10:41:54  ✔ Activation: 2 of 2 succeeded.                                                                         ││
-│ F1 Help │ Ctrl+Q Quit │ F5 Refresh │ F2 Activate │ F3 Deactivate │ F4 Favorites │ F6 Clear │                       │
-```
+[![screen](/docs/assets/screen.png)]
+
 
 > Community project, not an official Microsoft product.
 
@@ -39,7 +22,7 @@ Each [release](https://github.com/albigi/accessdeck/releases) has a single self-
 | Intel / AMD (x64) | `accessdeck-win-x64.exe` |
 | Arm64 (Snapdragon / Surface Pro X / Copilot+ PCs) | `accessdeck-win-arm64.exe` |
 
-Pin a specific version (recommended), or take the latest:
+Pin a specific version, or take the latest:
 
 ```powershell
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
