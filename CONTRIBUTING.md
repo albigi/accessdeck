@@ -10,14 +10,7 @@ Issues and pull requests are welcome.
 
 ## Layout
 
-| Path | Contents |
-|---|---|
-| `src/AccessDeck/Config` | Command-line/environment options (`Options.cs`), config file loading and merging (`AppConfig.cs`), local state |
-| `src/AccessDeck/Auth` | Sign-in (WAM broker, browser, device code), Azure CLI reuse, claims challenges |
-| `src/AccessDeck/Pim`, `src/AccessDeck/Tap` | Microsoft Graph and Azure Resource Manager calls |
-| `src/AccessDeck/Ui` | Terminal.Gui cockpit and dialogs |
-| `tests/AccessDeck.Tests` | xUnit v3 tests, including a headless UI test of the demo cockpit |
-| `scripts` | PowerShell 7 scripts and their shared module |
+[CODEMAP.md](CODEMAP.md) maps every component, its dependencies, the main flows and change recipes. When you add, move, rename or remove a file under `src/`, update it in the same change. `pwsh .github/scripts/Test-CodeMap.ps1` reports unmapped `src/` files, stale paths and missing key symbols. The check never blocks: run `git config core.hooksPath .githooks` for a warn-only pre-commit reminder, and on PRs that touch `src/` the *Code map sync* agentic workflow pushes any needed `CODEMAP.md` fix to the PR branch. [AGENTS.md](AGENTS.md) holds the working rules for coding agents.
 
 ## Guidelines
 
