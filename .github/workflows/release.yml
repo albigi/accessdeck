@@ -12,9 +12,9 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
 
@@ -47,8 +47,9 @@ jobs:
           Copy-Item scripts/*, accessdeck.example.json, accessdeck.schema.json, LICENSE publish/scripts
           Compress-Archive -Path publish/scripts/* -DestinationPath artifacts/accessdeck-scripts.zip
 
-          Get-ChildItem artifacts | Get-FileHash -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content artifacts/SHA256SUMS.txt
+          $sums = Get-ChildItem artifacts -File | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" }
+          $sums | Set-Content artifacts/SHA256SUMS.txt
 
       - name: Create release
         env:
@@ -57,4 +58,4 @@ jobs:
         run: |
           $ghArgs = @('${{ github.ref_name }}') + (Get-ChildItem artifacts -File).FullName + @('--generate-notes', '--title', 'AccessDeck ${{ github.ref_name }}')
           if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $ghArgs += '--prerelease' }
-          gh release create @args
+          gh release create @ghArgs
