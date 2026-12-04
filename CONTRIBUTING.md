@@ -10,7 +10,7 @@ Issues and pull requests are welcome.
 
 ## Layout
 
-[CODEMAP.md](CODEMAP.md) maps every component, its dependencies, the main flows and change recipes. When you add, move, rename or remove a file under `src/`, update it in the same change. `pwsh .github/scripts/Test-CodeMap.ps1` catches unmapped and stale paths; it runs in CI on `src/` changes, and locally before each commit once you run `git config core.hooksPath .githooks`. After a push to `main`, the *Code map sync* agentic workflow opens a `[codemap]` PR for any remaining drift. [AGENTS.md](AGENTS.md) holds the working rules for coding agents.
+[CODEMAP.md](CODEMAP.md) maps every component, its dependencies, the main flows and change recipes. When you add, move, rename or remove a file under `src/`, update it in the same change. `pwsh .github/scripts/Test-CodeMap.ps1` reports unmapped `src/` files, stale paths and missing key symbols. The check never blocks: run `git config core.hooksPath .githooks` for a warn-only pre-commit reminder, and on PRs that touch `src/` the *Code map sync* agentic workflow pushes any needed `CODEMAP.md` fix to the PR branch. [AGENTS.md](AGENTS.md) holds the working rules for coding agents.
 
 ## Guidelines
 

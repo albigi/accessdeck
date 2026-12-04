@@ -5,9 +5,10 @@
 
 .DESCRIPTION
     - Every tracked code file under src/ is listed in CODEMAP.md.
+    - Every key symbol named for a src/ file in the components table still occurs in the code under src/.
     - Every repo path mentioned in CODEMAP.md or AGENTS.md (in backticks or as a relative link) exists.
-    Exits 1 and lists the problems otherwise. Run from anywhere inside the repo.
-    CI runs it on changes to src/ (.github/workflows/codemap.yml); .githooks/pre-commit runs it locally.
+    Exits 1 and lists the problems otherwise. Run from anywhere inside the repo. Advisory only: the map serves agent
+    efficiency, so callers warn instead of blocking (.githooks/pre-commit, .github/workflows/codemap-sync.md).
 #>
 [CmdletBinding()]
 param()
@@ -39,12 +40,20 @@ try {
         }
     }
 
+    $src = ($codeFiles | Where-Object { $_ -like '*.cs' } | ForEach-Object { Get-Content $_ -Raw }) -join "`n"
+    $symbolCells = [regex]::Matches($map, '(?m)^\|\s*`src/[^`]+`\s*\|.*\|([^|\n]*)\|\s*$') | ForEach-Object { $_.Groups[1].Value }
+    $symbols = $symbolCells | ForEach-Object { [regex]::Matches($_, '`([^`]+)`') } |
+        ForEach-Object { $_.Groups[1].Value -split '[./()\s]+' } | Where-Object { $_ -match '^[A-Za-z_]\w*$' } | Sort-Object -Unique
+    foreach ($s in $symbols) {
+        if ($src -notmatch "\b$s\b") { $problems.Add("CODEMAP.md: key symbol '$s' no longer exists under src/.") }
+    }
+
     if ($problems.Count) {
         foreach ($p in $problems) {
-            if ($env:GITHUB_ACTIONS) { Write-Host "::error::$p" } else { Write-Host "✖ $p" -ForegroundColor Red }
+            if ($env:GITHUB_ACTIONS) { Write-Host "::warning::$p" } else { Write-Host "⚠ $p" -ForegroundColor Yellow }
         }
         exit 1
     }
-    Write-Host "✔ Code map is current ($(@($codeFiles).Count) code files mapped)." -ForegroundColor Green
+    Write-Host "✔ Code map is current ($(@($codeFiles).Count) code files, $(@($symbols).Count) key symbols)." -ForegroundColor Green
 }
 finally { Pop-Location }
