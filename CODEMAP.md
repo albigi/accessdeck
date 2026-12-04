@@ -1,0 +1,81 @@
+# Code map
+
+Navigation index of AccessDeck for people and coding agents: what each component does, what it depends on, and where to
+make a given change. Paths are repo-relative. Upkeep rules are in [AGENTS.md](AGENTS.md#keeping-shared-knowledge-current);
+`pwsh .github/scripts/Test-CodeMap.ps1` checks that this file matches the tree.
+
+## Graph
+
+`A ─> B` means A uses B. The .NET app and the PowerShell scripts are independent; they share only the config file format
+and the Graph/ARM endpoints.
+
+```
+Program ─┬─> Options ─> AppConfig ─> AppState            (settings: CLI > ACCESSDECK_* env > accessdeck.json > defaults)
+         ├─> TokenProvider ◁─ ITokenProvider ◁─ RestClient  (auth: Graph + ARM tokens, MSAL cache, Azure CLI reuse)
+         ├─> PimService ─> RestClient                    (implements IPimBackend: Graph directory roles, ARM Azure roles)
+         ├─> TapService ─> RestClient                    (implements ITapBackend: Graph TAP methods, user search)
+         ├─> DemoPimBackend, DemoTapBackend              (--demo: same interfaces, simulated data, no network)
+         └─> CockpitWindow ─┬─> IPimBackend, ITapBackend, AppConfig, AppState
+                            └─> Dialogs                   (modal forms, results, help)
+PimService, TapService, CockpitWindow ─> Format, Identity, JsonExtensions (shared helpers)
+
+scripts/*.ps1 ─> scripts/AccessDeck.Common.psm1         (config lookup, Graph/ARM auth, concurrent REST engine)
+```
+
+## Components
+
+| Path | Responsibility | Key symbols |
+|---|---|---|
+| `src/AccessDeck/Program.cs` | Entry point: parse options, resolve config, sign in (`/me`, identity check), probe ARM, build `CockpitContext` (real or demo), run the UI. | top-level statements, `ProbeArmAsync` |
+| `src/AccessDeck/Config/Options.cs` | Command-line and `ACCESSDECK_*` env parsing from one table of option definitions; help text; version. | `Options.Parse`, `Defs`, `EnvName`, `HelpText`, `AppVersion`, `StartTab` |
+| `src/AccessDeck/Config/AppConfig.cs` | `accessdeck.json` (or legacy `pim-config.json`) discovery, loading, merging options on top, saving tracked TAP users. | `AppConfig.Resolve/Find/Load/Apply/SaveTapUsers`, `RoleDefaults`, `TapDefaults`, `FavoriteRole` |
+| `src/AccessDeck/Config/AppState.cs` | Per-user state folder (`%LOCALAPPDATA%\AccessDeck` or `ACCESSDECK_HOME`): tracked TAP users per tenant, sign-in records. Never tokens or TAP codes. | `AppState.Directory/Load/Track/Save`, `TrackedUser` |
+| `src/AccessDeck/Auth/TokenProvider.cs` | Tokens for Graph (Microsoft Graph Command Line Tools client id, so script consent is reused) and ARM (Azure CLI session first, then interactive). WAM broker, browser or device code; claims (step-up) requests; persisted `AuthenticationRecord`. | `GetTokenAsync`, `GraphScopes`, `UseInteractiveArm`, `ReadClaims`, `SignOut`, `AuthMode` |
+| `src/AccessDeck/Http/RestClient.cs` | Graph/ARM REST: bounded concurrency, paging, 429/5xx retries with Retry-After, one automatic retry on a claims challenge. | `RestClient.GetAsync/GetAllAsync/SendAsync`, `ClaimsChallenge` event, `ApiResponse`, `ITokenProvider`, `Api` |
+| `src/AccessDeck/Http/JsonExtensions.cs` | Null-tolerant `JsonNode` path accessors used by all parsers. | `At`, `Str`, `Bool`, `Int`, `Date`, `Items`, `Strings` |
+| `src/AccessDeck/Pim/PimModels.cs` | PIM domain model and the backend contract. | `IPimBackend`, `EligibleRole`, `ActiveRole`, `RoleBase.Key`, `RolePolicy`, `PimSnapshot`, `ActivationRequest`, `ActionResult` |
+| `src/AccessDeck/Pim/PimService.cs` | Lists eligible/active roles (Graph `filterByCurrentUser`, ARM tenant-wide `asTarget()` with per-subscription fallback), merges and marks favourites, reads policies, activates/deactivates concurrently with duration clamping. | `LoadAsync`, `Finalize`, `LoadAzureAsync`, `LoadPoliciesAsync`, `ParsePolicy`, `ActivateAsync`, `DeactivateAsync`, `ErrorHint` |
+| `src/AccessDeck/Tap/TapModels.cs` | TAP model, state machine and backend contract. | `ITapBackend`, `TapInfo.StateAt/IsStale`, `TapState`, `TapUserRow`, `TapRequest`, `TapIssueResult` |
+| `src/AccessDeck/Tap/TapService.cs` | Per-user TAP list, issue (deletes the existing TAP first), delete, user search, discovery via the auth-methods registration report. | `LoadAsync`, `SearchUsersAsync`, `DiscoverAsync`, `IssueAsync`, `DeleteAsync`, `ErrorHint` |
+| `src/AccessDeck/Demo/DemoBackends.cs` | In-memory implementations with simulated latency for `--demo` and the UI test. | `DemoPimBackend`, `DemoTapBackend`, `SeedUsers`, `Latency` |
+| `src/AccessDeck/Ui/CockpitWindow.cs` | Terminal.Gui main window: PIM tab (eligible + active tables), TAP tab, activity log, F-keys, tab strip, auto-refresh. Regions: layout, tables, background work, PIM actions, TAP actions. | `CockpitContext`, `RefreshPim`, `ApplySnapshot`, `ActivatePim`, `DeactivatePim`, `RefreshTap`, `IssueTap`, `DeleteTap`, `RunBackground`, `RunAction`, `Ui`, `Log` |
+| `src/AccessDeck/Ui/Dialogs.cs` | Modal dialogs: activation form, TAP form, add users, results, confirm, wait spinner, help; clipboard. | `Dialogs.Activate/IssueTap/AddUsers/Results/TapResults/Wait/Help`, `ParseHours`, `ParseStart`, `Clip` |
+| `src/AccessDeck/Format.cs` | Durations, remaining time, local times. | `Format.Duration/Remaining/Local/Hours` |
+| `src/AccessDeck/Identity.cs` | Expected-account check incl. B2B guest UPN form (`user_domain#EXT#@tenant`). | `Identity.Matches` |
+| `src/AccessDeck/AccessDeck.csproj` | App project; single-file self-contained publish when a runtime id is given; `InternalsVisibleTo` tests. | |
+| `tests/AccessDeck.Tests/CoreTests.cs` | Unit tests: options/config precedence, policy parsing, scope matching, TAP state, date parsing, claims extraction, `RestClient` paging/retry/step-up and `TapService` with a fake handler. | |
+| `tests/AccessDeck.Tests/CockpitUiTests.cs` | Headless end-to-end UI run on the demo backends (activate favourites, issue TAP) asserting on rendered screens. | |
+| `tests/AccessDeck.Tests/AccessDeck.Tests.csproj` | xUnit v3 test project (also an executable). | |
+| `scripts/AccessDeck.Common.psm1` | Shared script module: config discovery, Graph sign-in and token capture from the Graph SDK session, background `az` token, concurrent `HttpClient` engine with paging and retries. | `Connect-AccessDeckGraph`, `Start-/Complete-ArmTokenRequest`, `New-ApiRequest`, `Invoke-ApiRequests`, `Set-AccessDeckHttpClient` (test hook) |
+| `scripts/Invoke-PimActivation.ps1` | Non-interactive activation/deactivation of configured roles in dependency-ordered concurrent rounds. | `New-WorkItem`, `Limit-Duration`, `Get-PolicyMaxDuration` |
+| `scripts/New-ReusableTap.ps1` | Bulk TAP creation; replaces expired TAPs, live ones only with `-Force`. | `Test-TapStale`, `Get-UserLookupUri` |
+| `scripts/Grant-AccessDeckConsent.ps1` | One-time tenant-wide admin consent for the Graph scopes. | |
+
+Repo plumbing: `AccessDeck.slnx` (solution), `Directory.Build.props` (version, optional git-ignored `Directory.Build.local.props`),
+`Directory.Packages.props` (central package versions), `nuget.config`, `accessdeck.schema.json` / `accessdeck.example.json`
+(config schema and example; the example is loaded by a test), `.github/workflows/ci.yml` (build/test on Windows + Linux,
+single-file publish smoke test, script parse + PSScriptAnalyzer, code map check), `.github/workflows/release.yml`
+(tag `v*` → exes, scripts zip, checksums), `docs/` (user documentation, linked from `README.md`).
+
+## Flows
+
+- **Startup**: `Program` → `Options.Parse` → `AppConfig.Resolve` → `TokenProvider` + `RestClient` → `GET /me` + `Identity.Matches` → `ProbeArmAsync` (ARM token `oid` must equal the Graph user, else switch to interactive or disable Azure) → `CockpitWindow`.
+- **PIM refresh**: `CockpitWindow.RefreshPim` → `RunBackground` → `IPimBackend.LoadAsync` (Graph + ARM in parallel, `Finalize` dedupes and sorts) → `ApplySnapshot` keeps checks and loaded policies → `LoadPoliciesAsync` fills the Policy column later.
+- **Activate**: `ActivatePim` → `Dialogs.Activate` → `RunAction` → `PimService.ActivateAsync` (policies, clamp to max, Graph POST `roleAssignmentScheduleRequests` / ARM PUT) → `LogResults` → refresh.
+- **Step-up (MFA / auth context)**: failed response → `RestClient.ExtractClaims` → `ClaimsChallenge` event (logged) → `TokenProvider.GetTokenAsync(claims)` → request retried once.
+- **TAP issue**: `IssueTap` → `Dialogs.IssueTap` → `TapService.IssueAsync` (delete existing, POST new) → `Dialogs.TapResults` (code shown once, copy to clipboard).
+
+## Change recipes
+
+- **New setting**: `Options.Defs` (+ property) → `AppConfig` property, `Load`, `Apply` → `accessdeck.schema.json` → `docs/configuration.md` → test in `CoreTests.cs`.
+- **New backend operation**: interface in `PimModels.cs` / `TapModels.cs` → `PimService` / `TapService` → `DemoBackends.cs` → `CockpitWindow` action, shortcut and `Dialogs.Help` → `docs/usage.md`.
+- **New Graph scope**: `TokenProvider.GraphScopes` (or a per-call scope as in `DiscoverAsync`) → `scripts/Grant-AccessDeckConsent.ps1` → scope list and consent URL in `docs/tenant-setup.md` → the script's own scope list if a script needs it.
+- **New PIM error hint**: `PimService.ErrorHint` / `TapService.ErrorHint` and `Get-ErrorHint` in the matching script.
+
+## Gotchas
+
+- Graph and ARM use different casing for the same field: `afterDuration` (Graph) vs `AfterDuration` (ARM), and ARM also needs `endDateTime: null`.
+- `RoleAssignmentExists` means the role is already active: report success, not failure.
+- Tenant-wide ARM `asTarget()` can fail for some accounts; `LoadAzureAsync` falls back to per-subscription queries.
+- UI state changes only on the UI thread: wrap them in `Ui(...)` from background work; user actions go through `RunAction` (one at a time, modal), refreshes through `RunBackground`.
+- PowerShell: `-like` treats `?` as a wildcard (bad for URL matching); `ForEach-Object <Method>` honours `-WhatIf`; `ConvertFrom-Json` turns ISO strings into `DateTime`.

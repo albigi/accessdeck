@@ -21,7 +21,7 @@ dotnet publish src/AccessDeck -c Release -r win-arm64 -o dist   # or win-x64: on
 - Package versions are managed centrally in `Directory.Packages.props`. The version is set in `Directory.Build.props` (releases override it from the tag).
 - The tests are xUnit v3 and include a headless UI run of the demo cockpit. The test project is also an executable (`tests\AccessDeck.Tests\bin\Debug\net10.0\AccessDeck.Tests.exe`).
 - Publishing for a runtime identifier produces a single, self-contained, compressed `accessdeck.exe` (about 40 MB): no .NET runtime, no other files. Native libraries (the WAM broker) are extracted to a per-user temp folder on first run.
-- **CI** (`.github/workflows/ci.yml`) builds and tests on Windows and Linux, publishes and smoke-tests the single-file Windows binary, and parses and lints the scripts with PSScriptAnalyzer.
+- **CI** (`.github/workflows/ci.yml`) builds and tests on Windows and Linux, publishes and smoke-tests the single-file Windows binary, parses and lints the scripts with PSScriptAnalyzer, and checks that [CODEMAP.md](../CODEMAP.md) is current.
 
 ## Releasing
 
