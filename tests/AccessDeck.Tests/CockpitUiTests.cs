@@ -62,8 +62,28 @@ public sealed class CockpitUiTests
         };
         // Screen position of the "Temporary Access Pass" tab name (row 2, after " PIM roles ").
         var clicks = new Dictionary<string, System.Drawing.Point> { ["after-activation"] = new(20, 2) };
+        // Steps that must not be captured until background loading has rendered this text (slow CI runners).
+        var waitFor = new Dictionary<string, string>
+        {
+            ["loaded"] = "Authentication Administrator",
+            ["after-activation"] = "● ACTIVE",
+            ["tap-tab"] = "Adele Vance",
+        };
         var i = 0;
-        app.TimedEvents!.Add(TimeSpan.FromMilliseconds(400), () =>
+        var waits = 0;
+        // Fast watcher so the short-lived progress dialog is captured however quickly the action completes.
+        app.TimedEvents!.Add(TimeSpan.FromMilliseconds(25), () =>
+        {
+            if (screens.Any(s => s.Step == "working")) return false;
+            if (app.TopRunnable is Terminal.Gui.ViewBase.View { Title: Dialogs.WaitTitle })
+            {
+                app.LayoutAndDraw(true);
+                screens.Add(("working", app.Driver.ToString()!));
+                return false;
+            }
+            return i <= steps.Length;
+        });
+        app.TimedEvents.Add(TimeSpan.FromMilliseconds(400), () =>
         {
             try
             {
@@ -79,8 +99,12 @@ public sealed class CockpitUiTests
                     app.RequestStop(app.TopRunnable);
                     return i++ < steps.Length + 6;
                 }
+                var screen = app.Driver.ToString()!;
+                if (waitFor.TryGetValue(steps[i].Label, out var needle) && !screen.Contains(needle) && waits++ < 50)
+                    return true;
+                waits = 0;
                 var (label, keys) = steps[i++];
-                screens.Add((label, app.Driver.ToString()!));
+                screens.Add((label, screen));
                 // Inject from a one-shot timer: a key that opens a modal dialog starts a nested
                 // run loop, which must not block this stepping callback.
                 if (keys.Length > 0)
@@ -109,7 +133,7 @@ public sealed class CockpitUiTests
         {
             failure ??= new TimeoutException($"UI test stalled at step {i}.");
             while (app.TopRunnable is { } top) { app.RequestStop(top); if (top == window) break; }
-        }), null, TimeSpan.FromSeconds(60), System.Threading.Timeout.InfiniteTimeSpan);
+        }), null, TimeSpan.FromSeconds(120), System.Threading.Timeout.InfiniteTimeSpan);
         app.Run(window);
 
         var dump = new StringBuilder();
