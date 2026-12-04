@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Test
+        run: dotnet test AccessDeck.slnx --configuration Release
+
+      - name: Publish
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          New-Item -ItemType Directory artifacts | Out-Null
+          foreach ($rid in 'win-x64', 'win-arm64') {
+            $out = "publish/$rid"
+            dotnet publish src/AccessDeck -c Release -r $rid --self-contained -o $out "-p:Version=$version"
+            if ($LASTEXITCODE) { throw "publish $rid failed" }
+            Copy-Item README.md, LICENSE, accessdeck.example.json, accessdeck.schema.json $out
+            Copy-Item scripts "$out/scripts" -Recurse
+            Compress-Archive -Path "$out/*" -DestinationPath "artifacts/accessdeck-$version-$rid.zip"
+          }
+          Get-FileHash artifacts/*.zip -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content artifacts/SHA256SUMS.txt
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" artifacts/* --generate-notes --title "AccessDeck ${{ github.ref_name }}"

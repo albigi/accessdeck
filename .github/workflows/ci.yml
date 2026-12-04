@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build-test:
+    name: Build & test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore AccessDeck.slnx
+
+      - name: Build
+        run: dotnet build AccessDeck.slnx --configuration Release --no-restore -warnaserror
+
+      - name: Test
+        run: dotnet test AccessDeck.slnx --configuration Release --no-build --logger "console;verbosity=normal"
+
+  publish-smoke:
+    name: Publish & smoke test (win-x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish
+        run: dotnet publish src/AccessDeck -c Release -r win-x64 --self-contained -o publish
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          ./publish/accessdeck.exe --version
+          if ($LASTEXITCODE) { throw "--version failed" }
+          ./publish/accessdeck.exe --help | Out-Null
+          if ($LASTEXITCODE) { throw "--help failed" }
+
+  scripts:
+    name: PowerShell scripts
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($f in Get-ChildItem scripts -Include *.ps1, *.psm1 -Recurse) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)
+            foreach ($e in $errors) { Write-Host "::error file=$($f.FullName),line=$($e.Extent.StartLineNumber)::$($e.Message)"; $failed = $true }
+          }
+          if ($failed) { exit 1 }
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          $results = Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error, Warning
+          $results | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          $errors = @($results | Where-Object Severity -eq 'Error')
+          foreach ($r in $errors) { Write-Host "::error file=$($r.ScriptPath),line=$($r.Line)::$($r.RuleName): $($r.Message)" }
+          if ($errors) { exit 1 }

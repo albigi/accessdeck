@@ -1,0 +1,148 @@
+using System.Text;
+using AccessDeck.Config;
+using AccessDeck.Demo;
+using AccessDeck.Ui;
+using Terminal.Gui.App;
+using Terminal.Gui.Input;
+using Terminal.Gui.Testing;
+
+namespace AccessDeck.Tests;
+
+/// <summary>Drives the cockpit headlessly against the demo backends and checks the rendered screens.</summary>
+public sealed class CockpitUiTests
+{
+    [Fact]
+    public void DemoCockpit_ActivatesFavoritesAndIssuesTap()
+    {
+        Environment.SetEnvironmentVariable("ACCESSDECK_HOME", Directory.CreateTempSubdirectory("accessdeck-ui").FullName);
+        var tap = new DemoTapBackend { Latency = TimeSpan.FromMilliseconds(20) };
+        var state = new AppState();
+        state.TrackedTapUsers.AddRange(tap.SeedUsers);
+        var ctx = new CockpitContext
+        {
+            // Policies load slowly so the activation below is confirmed while the background refresh is still running
+            // (that used to refuse the action with "Busy").
+            Pim = new DemoPimBackend { Latency = TimeSpan.FromMilliseconds(20), PolicyLatency = TimeSpan.FromMilliseconds(1500) },
+            Tap = tap,
+            Config = new AppConfig { TenantId = "demo" },
+            State = state,
+            StateKey = "demo",
+            Identity = "demo.admin@contoso.com",
+            Connections = "Graph ● ARM ●",
+            Demo = true,
+        };
+
+        using var app = Application.Create();
+        app.Init("ansi");
+        app.Driver!.SetScreenSize(160, 45);
+        using var window = new CockpitWindow(app, ctx);
+        var injector = app.GetInputInjector();
+        var screens = new List<(string Step, string Screen)>();
+        Exception? failure = null;
+
+        // Each step: (label, keys to send after capturing the screen).
+        // ↑ on the first row must not leave the table (tab headers never take focus); Ctrl+End jumps to the last row;
+        // ↓ past it focuses the first button of the frame's button bar.
+        var steps = new (string Label, Key[] Keys)[]
+        {
+            ("loaded", [Key.CursorUp, Key.CursorUp, Key.CursorUp, Key.F4]),
+            ("favorites-checked", [Key.End.WithCtrl, Key.CursorDown, Key.CursorRight, Key.CursorRight, Key.CursorLeft, Key.CursorLeft, Key.Enter]),
+            ("activate-dialog", [Key.Enter]),
+            ("activation-results", [Key.Enter]),
+            // Switches to the TAP tab with a mouse click on its name (see clicks below).
+            ("after-activation", []),
+            ("tap-tab", [Key.F9]),
+            ("save-dialog", [Key.Esc]),
+            ("tap-tab-again", [Key.Tab]),
+            ("pim-via-tab", [Key.Tab]),
+            ("tap-via-tab", [Key.Space, Key.Space]),
+            ("tap-checked", [Key.End.WithCtrl, Key.CursorDown, Key.Enter]),
+            ("issue-dialog", [Key.Enter]),
+            ("replace-confirm-or-results", []),
+        };
+        // Screen position of the "Temporary Access Pass" tab name (row 2, after " PIM roles ").
+        var clicks = new Dictionary<string, System.Drawing.Point> { ["after-activation"] = new(20, 2) };
+        var i = 0;
+        app.TimedEvents!.Add(TimeSpan.FromMilliseconds(400), () =>
+        {
+            try
+            {
+                app.LayoutAndDraw(true);
+                // While an action runs behind the modal progress dialog, record it once and wait for it to close.
+                if (app.TopRunnable is Terminal.Gui.ViewBase.View { Title: Dialogs.WaitTitle })
+                {
+                    if (!screens.Any(s => s.Step == "working")) screens.Add(("working", app.Driver.ToString()!));
+                    return true;
+                }
+                if (i >= steps.Length)
+                {
+                    app.RequestStop(app.TopRunnable);
+                    return i++ < steps.Length + 6;
+                }
+                var (label, keys) = steps[i++];
+                screens.Add((label, app.Driver.ToString()!));
+                // Inject from a one-shot timer: a key that opens a modal dialog starts a nested
+                // run loop, which must not block this stepping callback.
+                if (keys.Length > 0)
+                    app.TimedEvents.Add(TimeSpan.Zero, () =>
+                    {
+                        foreach (var k in keys) injector.InjectKey(k, new InputInjectionOptions { Mode = InputInjectionMode.Direct });
+                        return false;
+                    });
+                if (clicks.TryGetValue(label, out var at))
+                    app.TimedEvents.Add(TimeSpan.Zero, () =>
+                    {
+                        injector.InjectMouse(new Mouse { Flags = MouseFlags.LeftButtonClicked, ScreenPosition = at },
+                            new InputInjectionOptions { Mode = InputInjectionMode.Direct });
+                        return false;
+                    });
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+                app.RequestStop(app.TopRunnable);
+                return false;
+            }
+        });
+        using var watchdog = new Timer(_ => app.Invoke(() =>
+        {
+            failure ??= new TimeoutException($"UI test stalled at step {i}.");
+            while (app.TopRunnable is { } top) { app.RequestStop(top); if (top == window) break; }
+        }), null, TimeSpan.FromSeconds(60), System.Threading.Timeout.InfiniteTimeSpan);
+        app.Run(window);
+
+        var dump = new StringBuilder();
+        foreach (var (step, screen) in screens) dump.AppendLine($"===== {step}").AppendLine(screen);
+        File.WriteAllText(Path.Combine(Path.GetTempPath(), "accessdeck-ui.txt"), dump.ToString());
+
+        Assert.Null(failure);
+        var byStep = screens.ToDictionary(s => s.Step, s => s.Screen);
+        Assert.Contains("Authentication Administrator", byStep["loaded"]);
+        Assert.Contains("Active roles", byStep["loaded"]);
+        Assert.Contains("★ Favorites", byStep["loaded"]);
+        Assert.Contains("PIM roles", byStep["loaded"]);
+        Assert.Contains("Temporary Access Pass", byStep["loaded"]);
+        Assert.Contains("Directory", byStep["loaded"]);
+        Assert.Contains("Azure", byStep["loaded"]);
+        Assert.Contains("○ not active", byStep["loaded"]);
+        Assert.Contains("[x]", byStep["favorites-checked"]);
+        Assert.Contains("Justification", byStep["activate-dialog"]);
+        Assert.Contains(Dialogs.WaitTitle, byStep["working"]);
+        Assert.Contains("Activating", byStep["working"]);
+        Assert.Contains("Activation results", byStep["activation-results"]);
+        Assert.DoesNotContain("Busy", byStep["activation-results"]);
+        Assert.Contains("● ACTIVE", byStep["after-activation"]);
+        Assert.Contains("succeeded", byStep["after-activation"]);
+        Assert.Contains("Adele Vance", byStep["tap-tab"]);
+        Assert.Contains("▸ Temporary Access Pass", byStep["tap-tab"]);
+        Assert.Contains("▸ PIM roles", byStep["pim-via-tab"]);
+        Assert.Contains("Eligible roles", byStep["pim-via-tab"]);
+        Assert.Contains("▸ Temporary Access Pass", byStep["tap-via-tab"]);
+        Assert.Contains("Save to config", byStep["tap-tab"]);
+        Assert.Contains("F9", byStep["tap-tab"]);
+        Assert.Contains("tap.users", byStep["save-dialog"]);
+        Assert.Contains("accessdeck.demo.json", byStep["save-dialog"]);
+        Assert.Contains("Lifetime", byStep["issue-dialog"]);
+    }
+}

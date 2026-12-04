@@ -1,0 +1,31 @@
+{
+  "$schema": "./accessdeck.schema.json",
+  "tenantId": "contoso.onmicrosoft.com",
+  "userPrincipalName": "admin@contoso.com",
+  "auth": "broker",
+  "azure": true,
+  "startTab": "pim",
+  "defaults": {
+    "justification": "Routine administration",
+    "durationHours": 8,
+    "ticketNumber": "",
+    "ticketSystem": ""
+  },
+  "entraRoles": [
+    "User Administrator",
+    { "role": "Authentication Administrator" },
+    { "role": "Groups Administrator", "directoryScopeId": "/administrativeUnits/00000000-0000-0000-0000-000000000000", "enabled": false }
+  ],
+  "azureRoles": [
+    { "role": "Contributor", "subscription": "My Subscription" },
+    { "role": "Reader", "scope": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/my-rg" }
+  ],
+  "tap": {
+    "lifetimeHours": 8,
+    "usableOnce": false,
+    "users": [
+      "adele.vance@contoso.com",
+      { "userPrincipalName": "alex.wilber@contoso.com", "displayName": "Alex Wilber" }
+    ]
+  }
+}

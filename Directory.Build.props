@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <Version>0.1.0</Version>
+    <Product>AccessDeck</Product>
+    <Authors>AccessDeck contributors</Authors>
+    <Copyright>Copyright (c) AccessDeck contributors</Copyright>
+    <RepositoryUrl>https://github.com/albigi/accessdeck</RepositoryUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <!-- Optional, git-ignored machine settings, e.g. <RestoreSources> for a corporate NuGet proxy. -->
+  <Import Project="$(MSBuildThisFileDirectory)Directory.Build.local.props" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.local.props')" />
+</Project>

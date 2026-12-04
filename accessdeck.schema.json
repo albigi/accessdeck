@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/albigi/accessdeck/accessdeck.schema.json",
+  "title": "AccessDeck configuration (accessdeck.json / pim-config.json)",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" },
+    "tenantId": { "type": "string", "description": "Tenant id (GUID) or verified domain. Overridden by --tenant / ACCESSDECK_TENANT." },
+    "userPrincipalName": { "type": "string", "description": "Expected account; sign-in with another account is refused. B2B guest UPNs are matched. Overridden by --account." },
+    "auth": { "enum": ["broker", "browser", "devicecode"], "default": "broker", "description": "Sign-in method (cockpit only)." },
+    "azure": { "type": "boolean", "default": true, "description": "false skips Azure Resource Manager (directory roles and TAPs only)." },
+    "startTab": { "enum": ["pim", "tap"], "default": "pim", "description": "Tab shown at start (cockpit only)." },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "justification": { "type": "string" },
+        "durationHours": { "type": ["number", "string"], "description": "Requested activation duration; clamped to each role's policy maximum." },
+        "ticketNumber": { "type": "string" },
+        "ticketSystem": { "type": "string" }
+      }
+    },
+    "entraRoles": {
+      "type": "array",
+      "description": "Favorite directory roles (★).",
+      "items": {
+        "oneOf": [
+          { "type": "string" },
+          {
+            "type": "object",
+            "required": ["role"],
+            "properties": {
+              "role": { "type": "string" },
+              "directoryScopeId": { "type": "string", "default": "/", "description": "/ for tenant-wide or /administrativeUnits/{id}." },
+              "enabled": { "type": "boolean", "default": true }
+            }
+          }
+        ]
+      }
+    },
+    "azureRoles": {
+      "type": "array",
+      "description": "Favorite Azure resource roles (★). Give a subscription (name or id) or a full scope.",
+      "items": {
+        "type": "object",
+        "required": ["role"],
+        "properties": {
+          "role": { "type": "string" },
+          "subscription": { "type": "string" },
+          "scope": { "type": "string" },
+          "enabled": { "type": "boolean", "default": true }
+        }
+      }
+    },
+    "tap": {
+      "type": "object",
+      "description": "Temporary Access Pass defaults (cockpit only).",
+      "properties": {
+        "lifetimeHours": { "type": ["number", "string"], "default": 8 },
+        "usableOnce": { "type": "boolean", "default": false },
+        "users": {
+          "type": "array",
+          "description": "Users tracked on the TAP tab at every start.",
+          "items": {
+            "oneOf": [
+              { "type": "string" },
+              {
+                "type": "object",
+                "properties": {
+                  "userPrincipalName": { "type": "string" },
+                  "displayName": { "type": "string" },
+                  "id": { "type": "string" }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

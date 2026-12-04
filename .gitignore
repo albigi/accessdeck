@@ -1,0 +1,18 @@
+# Build output
+bin/
+obj/
+dist/
+publish/
+TestResults/
+
+# IDE / machine-local
+*.user
+.vs/
+.vscode/
+.idea/
+Directory.Build.local.props
+
+# Personal configuration and shortcuts (never commit tenant ids or accounts)
+accessdeck.json
+pim-config.json
+*.lnk

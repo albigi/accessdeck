@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/AccessDeck/AccessDeck.csproj" />
+  <Project Path="tests/AccessDeck.Tests/AccessDeck.Tests.csproj" />
+</Solution>
