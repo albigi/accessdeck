@@ -7,10 +7,16 @@ using AccessDeck.Http;
 using AccessDeck.Pim;
 using AccessDeck.Tap;
 using AccessDeck.Ui;
+using AccessDeck.Update;
 using Terminal.Gui.App;
 using Terminal.Gui.Views;
 
 Console.OutputEncoding = Encoding.UTF8;
+
+// Set only by the previous version when it restarts into this one after an update.
+var updatedFrom = Environment.GetEnvironmentVariable(UpdateService.UpdatedFromVariable);
+Environment.SetEnvironmentVariable(UpdateService.UpdatedFromVariable, null);
+if (!SemVersion.TryParse(updatedFrom, out _)) updatedFrom = null;
 
 Options options;
 AppConfig config;
@@ -53,6 +59,7 @@ if (demo)
     {
         Pim = new DemoPimBackend(), Tap = tapDemo, Config = config, State = state, StateKey = "demo",
         Identity = "demo.admin@contoso.com (Demo Admin)", Connections = "Graph ● ARM ● (simulated)", Demo = true,
+        UpdatedFrom = updatedFrom,
     };
 }
 else
@@ -92,9 +99,12 @@ else
         StateKey = stateKey,
         Identity = $"{meName} ({config.UserPrincipalName ?? meUpn})",
         Connections = $"Graph ●  ARM {(azure ? $"● ({tokens.ArmSource})" : config.Azure ? "○ off" : "○ disabled")}",
+        Updater = UpdateService.ForThisProcess(),
+        UpdatedFrom = updatedFrom,
     };
 }
 
+RestartRequest? restart = null;
 using (IApplication app = Application.Create())
 {
     app.Init(options.Driver);
@@ -107,10 +117,16 @@ using (IApplication app = Application.Create())
             app.Invoke(() => MessageBox.Query(app, "Sign-in required", message, "_OK"));
         };
     }
-    if (rest is not null) rest.ClaimsChallenge += api => window.Log($"{api}: additional authentication (MFA / authentication context) required — complete the sign-in prompt.");
+    Action<Api> claimsChallenge = api => window.Log($"{api}: additional authentication (MFA / authentication context) required — complete the sign-in prompt.");
+    if (rest is not null) rest.ClaimsChallenge += claimsChallenge;
     if (options.ExitAfter is { } after) app.TimedEvents?.Add(after, () => { app.RequestStop(); return false; });
     app.Run(window);
+    restart = window.Restart;
+    // Nothing may write to the console (or the closed window) while the updated version runs in it.
+    if (tokens is not null) tokens.DeviceCodeSink = _ => { };
+    if (rest is not null) rest.ClaimsChallenge -= claimsChallenge;
 }
+if (restart is not null) return UpdateService.Relaunch(restart, args);
 Console.WriteLine("AccessDeck closed.");
 return 0;
 

@@ -25,6 +25,11 @@
     <PackageReference Include="Terminal.Gui" />
   </ItemGroup>
 
+  <!-- Marks published single-file builds; only those update themselves (UpdateService.ForThisProcess). -->
+  <ItemGroup Condition="'$(PublishSingleFile)' == 'true'">
+    <AssemblyMetadata Include="AccessDeck.SingleFile" Value="true" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="AccessDeck.Tests" />
   </ItemGroup>

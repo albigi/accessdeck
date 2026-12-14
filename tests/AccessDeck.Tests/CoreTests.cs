@@ -1,4 +1,6 @@
 using System.Net;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using AccessDeck.Auth;
@@ -7,6 +9,7 @@ using AccessDeck.Http;
 using AccessDeck.Pim;
 using AccessDeck.Tap;
 using AccessDeck.Ui;
+using AccessDeck.Update;
 
 namespace AccessDeck.Tests;
 
@@ -75,7 +78,7 @@ public sealed class CoreTests
         var path = Path.Combine(dir, "accessdeck.json");
         File.WriteAllText(path, """
             {
-              "tenantId": "file-tenant", "auth": "browser", "azure": false, "startTab": "tap",
+              "tenantId": "file-tenant", "auth": "browser", "azure": false, "startTab": "tap", "updateCheck": false,
               "defaults": { "justification": "file", "durationHours": 4 },
               "entraRoles": [ "Global Reader" ],
               "tap": { "users": [ "adele@contoso.com" ] }
@@ -83,7 +86,7 @@ public sealed class CoreTests
             """);
 
         var fromFile = AppConfig.Resolve(Options.Parse(["-c", path], _ => null));
-        Assert.Equal(("file-tenant", AuthMode.Browser, false, StartTab.Tap), (fromFile.TenantId, fromFile.Auth, fromFile.Azure, fromFile.StartTab));
+        Assert.Equal(("file-tenant", AuthMode.Browser, false, StartTab.Tap, false), (fromFile.TenantId, fromFile.Auth, fromFile.Azure, fromFile.StartTab, fromFile.UpdateCheck));
 
         var cfg = AppConfig.Resolve(Options.Parse(["-c", path, "-t", "cli", "-j", "cli", "-r", "global reader", "-r", "User Administrator",
             "--tap-user", "ADELE@contoso.com", "--tap-user", "bob@contoso.com"], _ => null));
@@ -92,7 +95,8 @@ public sealed class CoreTests
         Assert.Equal(["adele@contoso.com", "bob@contoso.com"], cfg.TapUsers.Select(u => u.UserPrincipalName));
 
         var bare = AppConfig.Resolve(Options.Parse(["--no-config", "-c", path], _ => null));
-        Assert.Equal(("", AuthMode.Broker, null), (bare.TenantId, bare.Auth, bare.SourcePath));
+        Assert.Equal(("", AuthMode.Broker, null, true), (bare.TenantId, bare.Auth, bare.SourcePath, bare.UpdateCheck));
+        Assert.False(AppConfig.Resolve(Options.Parse(["--no-config", "--no-update-check"], _ => null)).UpdateCheck);
 
         Assert.Throws<OptionsException>(() => AppConfig.Resolve(Options.Parse(["-c", Path.Combine(dir, "missing.json")], _ => null)));
     }
@@ -374,6 +378,228 @@ public sealed class CoreTests
              "POST /v1.0/users/u-1/authentication/temporaryAccessPassMethods"],
             calls);
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => tap.IssueAsync([user], new TapRequest(null, 5, false), Ct));
+    }
+
+    [Fact]
+    public void SemVersion_FollowsSemVerPrecedence()
+    {
+        string[] ascending = ["0.9.9", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11",
+            "1.0.0-rc.1", "1.0.0", "1.0.1", "1.10.0", "10.0.0"];
+        var versions = ascending.Select(s => SemVersion.TryParse(s, out var v) ? v : throw new FormatException(s)).ToArray();
+        Assert.All(versions.Zip(versions.Skip(1)), p => Assert.True(p.First < p.Second, $"{p.First} < {p.Second}"));
+
+        Assert.True(SemVersion.TryParse("1.2.3+abc.5", out var withBuild) && withBuild == new SemVersion(1, 2, 3));
+        Assert.All(["v1.2.3", "1.2", "01.2.3", "1.2.3-", "1.2.3-01", ""], s => Assert.False(SemVersion.TryParse(s, out _), s));
+        Assert.True(SemVersion.TryParseTag("v0.2.0", out var tagged) && tagged == new SemVersion(0, 2, 0));
+        Assert.False(SemVersion.TryParseTag("0.2.0", out _));
+    }
+
+    [Fact]
+    public void UpdateService_ParseRelease_TakesAssetDigestOrSha256Sums()
+    {
+        var hex = Convert.ToHexStringLower(SHA256.HashData("build"u8));
+        var offer = UpdateService.ParseRelease(Release("v1.2.0", 42, hex), UpdateAsset);
+        Assert.Equal((new SemVersion(1, 2, 0), 42L, $"{UpdateService.DownloadPrefix}v1.2.0/{UpdateAsset}", hex),
+            (offer.Version, offer.Size, offer.DownloadUrl.AbsoluteUri, Convert.ToHexStringLower(offer.Sha256!)));
+
+        var viaSums = UpdateService.ParseRelease(Release("v1.2.0", 42, sha256Hex: null, sums: true), UpdateAsset);
+        Assert.Null(viaSums.Sha256);
+        Assert.Equal($"{UpdateService.DownloadPrefix}v1.2.0/SHA256SUMS.txt", viaSums.SumsUrl?.AbsoluteUri);
+        var sums = $"{new string('0', 64)}  accessdeck-win-arm64.exe\r\n{hex} *{UpdateAsset}\r\n";
+        Assert.Equal(hex, Convert.ToHexStringLower(UpdateService.ParseSums(sums, UpdateAsset)!));
+        Assert.Null(UpdateService.ParseSums(sums, "accessdeck-scripts.zip"));
+    }
+
+    [Theory]
+    [InlineData("draft")]
+    [InlineData("prerelease")]
+    [InlineData("tag")]
+    [InlineData("asset")]
+    [InlineData("host")]
+    [InlineData("size")]
+    [InlineData("hash")]
+    public void UpdateService_ParseRelease_RejectsReleasesThatCannotBeInstalled(string defect)
+    {
+        var release = Release("v1.2.0", 42, new string('a', 64));
+        var asset = release["assets"]![0]!;
+        switch (defect)
+        {
+            case "draft": release["draft"] = true; break;
+            case "prerelease": release["prerelease"] = true; break;
+            case "tag": release["tag_name"] = "1.2.0"; break;
+            case "asset": asset["name"] = "accessdeck-linux-x64"; break;
+            case "host": asset["browser_download_url"] = $"https://github.com/someone/accessdeck/releases/download/v1.2.0/{UpdateAsset}"; break;
+            case "size": asset["size"] = 0; break;
+            case "hash": asset["digest"] = null; break;
+        }
+        Assert.Throws<UpdateException>(() => UpdateService.ParseRelease(release, UpdateAsset));
+    }
+
+    [Fact]
+    public async Task UpdateService_Check_OffersNewerReleaseAtMostOncePerInterval()
+    {
+        var home = Directory.CreateTempSubdirectory("accessdeck-update").FullName;
+        var now = Now;
+        var latest = "v1.2.0";
+        var requests = 0;
+        var handler = new FakeHandler(req =>
+        {
+            Assert.Equal($"{UpdateService.Feed}/releases/latest", req.RequestUri!.AbsoluteUri);
+            requests++;
+            return Json(HttpStatusCode.OK, Release(latest, 42, new string('a', 64)).ToJsonString());
+        });
+        UpdateService Updater() => new("1.1.0", Path.Combine(home, UpdateAsset), home, Architecture.X64, handler, () => now);
+
+        var first = await Updater().CheckAsync(Ct);
+        Assert.Equal((UpdateCheckStatus.Available, "v1.2.0", now + UpdateService.CheckInterval), (first.Status, first.Tag, first.NextCheck));
+        now += TimeSpan.FromHours(1);
+        Assert.Equal("v1.2.0", (await Updater().CheckAsync(Ct)).Tag);
+        Assert.Equal(1, requests);
+
+        now += UpdateService.CheckInterval;
+        latest = "v1.1.0";
+        Assert.Equal(UpdateCheckStatus.UpToDate, (await Updater().CheckAsync(Ct)).Status);
+        Assert.Equal(2, requests);
+    }
+
+    [Fact]
+    public async Task UpdateService_Check_RateLimitPostponesNextCheck()
+    {
+        var home = Directory.CreateTempSubdirectory("accessdeck-update").FullName;
+        var reset = Now.AddHours(10);
+        var handler = new FakeHandler(_ =>
+        {
+            var resp = Json(HttpStatusCode.Forbidden, """{"message":"API rate limit exceeded"}""");
+            resp.Headers.Add("x-ratelimit-reset", reset.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return resp;
+        });
+
+        var result = await new UpdateService("1.1.0", Path.Combine(home, UpdateAsset), home, Architecture.X64, handler, () => Now).CheckAsync(Ct);
+
+        Assert.Equal((UpdateCheckStatus.Failed, reset), (result.Status, result.NextCheck));
+        Assert.Contains("403", result.Error);
+    }
+
+    [Fact]
+    public async Task UpdateService_Prepare_VerifiesDownloadAndSwapsExeKeepingBackup()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Version resources and Mark-of-the-Web are Windows-only.");
+        var install = new UpdateInstall();
+        File.WriteAllText(install.Exe + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+
+        var restart = await install.Updater.PrepareAsync(install.Tag, Ct);
+
+        Assert.Equal(install.Payload, File.ReadAllBytes(install.Exe));
+        Assert.False(File.Exists(install.Exe + ":Zone.Identifier"));
+        Assert.Equal((install.Exe, "0.0.1", install.Tag[1..]), (restart.ExePath, restart.FromVersion, restart.ToVersion));
+        Assert.Equal("old build", File.ReadAllText(restart.BackupPath!));
+        Assert.Equal([UpdateAsset, Path.GetFileName(restart.BackupPath)!], install.Files());
+    }
+
+    [Fact]
+    public async Task UpdateService_Prepare_RejectsHashMismatchLeavingExeUntouched()
+    {
+        var install = new UpdateInstall(sha256Hex: new string('0', 64));
+
+        var ex = await Assert.ThrowsAsync<UpdateException>(() => install.Updater.PrepareAsync(install.Tag, Ct));
+
+        Assert.Contains("SHA-256", ex.Message);
+        Assert.Equal("old build", File.ReadAllText(install.Exe));
+        Assert.Equal([UpdateAsset], install.Files());
+    }
+
+    [Fact]
+    public async Task UpdateService_Prepare_DoesNotDownloadWhatAnotherWindowInstalled()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Version resources are Windows-only.");
+        var install = new UpdateInstall();
+        File.WriteAllBytes(install.Exe, install.Payload);
+
+        var restart = await install.Updater.PrepareAsync(install.Tag, Ct);
+
+        Assert.Equal(install.Tag[1..], restart.ToVersion);
+        Assert.Null(restart.BackupPath);
+        Assert.DoesNotContain(install.Requests, r => r.EndsWith(UpdateAsset, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task UpdateService_Prepare_RefusesWhileAnotherWindowUpdates()
+    {
+        var install = new UpdateInstall();
+        using var held = UpdateService.TryLock(install.Exe);
+
+        var ex = await Assert.ThrowsAsync<UpdateException>(() => install.Updater.PrepareAsync(install.Tag, Ct));
+
+        Assert.Contains("Another AccessDeck", ex.Message);
+        Assert.Equal("old build", File.ReadAllText(install.Exe));
+    }
+
+    [Fact]
+    public void UpdateService_Cleanup_DeletesOnlyItsOwnPreviousBuilds()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Version resources are Windows-only.");
+        var install = new UpdateInstall();
+        var build = typeof(UpdateService).Assembly.Location;
+        File.Copy(build, install.Exe + ".0.0.9.old");
+        File.Copy(build, install.Exe + ".new");
+        File.Copy(build, Path.Combine(install.Dir, "other.exe.0.0.9.old"));
+        File.WriteAllText(install.Exe + ".notes.old", "not an AccessDeck build");
+
+        using (UpdateService.TryLock(install.Exe)) Assert.Empty(install.Updater.Cleanup());
+        Assert.Equal([$"{UpdateAsset}.0.0.9.old", $"{UpdateAsset}.new"], install.Updater.Cleanup().Order(StringComparer.Ordinal));
+        Assert.Equal([UpdateAsset, $"{UpdateAsset}.notes.old", "other.exe.0.0.9.old"], install.Files());
+    }
+
+    private const string UpdateAsset = "accessdeck-win-x64.exe";
+
+    /// <summary>A GitHub release object with <see cref="UpdateAsset"/> (and optionally SHA256SUMS.txt).</summary>
+    private static JsonObject Release(string tag, long size, string? sha256Hex, bool sums = false)
+    {
+        var assets = new JsonArray
+        {
+            new JsonObject
+            {
+                ["name"] = UpdateAsset, ["state"] = "uploaded", ["size"] = size,
+                ["digest"] = sha256Hex is null ? null : "sha256:" + sha256Hex,
+                ["browser_download_url"] = $"{UpdateService.DownloadPrefix}{tag}/{UpdateAsset}",
+            },
+        };
+        if (sums) assets.Add(new JsonObject { ["name"] = "SHA256SUMS.txt", ["state"] = "uploaded", ["size"] = 200, ["browser_download_url"] = $"{UpdateService.DownloadPrefix}{tag}/SHA256SUMS.txt" });
+        return new JsonObject
+        {
+            ["tag_name"] = tag, ["draft"] = false, ["prerelease"] = false,
+            ["html_url"] = $"{UpdateService.RepositoryUrl}/releases/tag/{tag}", ["assets"] = assets,
+        };
+    }
+
+    /// <summary>
+    /// An installation (in a folder with a space) running v0.0.1 from a placeholder exe, and GitHub serving the AccessDeck
+    /// build under test as the release <see cref="Tag"/> of its version.
+    /// </summary>
+    private sealed class UpdateInstall
+    {
+        public string Dir { get; } = Directory.CreateTempSubdirectory("accessdeck install ").FullName;
+        public string Exe => Path.Combine(Dir, UpdateAsset);
+        public byte[] Payload { get; } = File.ReadAllBytes(typeof(UpdateService).Assembly.Location);
+        public string Tag { get; } = "v" + (UpdateService.ReadVersion(typeof(UpdateService).Assembly.Location)?.ToString() ?? Options.AppVersion);
+        public List<string> Requests { get; } = [];
+        public UpdateService Updater { get; }
+
+        public UpdateInstall(string? sha256Hex = null)
+        {
+            File.WriteAllText(Exe, "old build");
+            var hex = sha256Hex ?? Convert.ToHexStringLower(SHA256.HashData(Payload));
+            Updater = new UpdateService("0.0.1", Exe, Dir, Architecture.X64, new FakeHandler(req =>
+            {
+                var url = req.RequestUri!.AbsoluteUri;
+                Requests.Add(url);
+                if (url == $"{UpdateService.Feed}/releases/tags/{Tag}") return Json(HttpStatusCode.OK, Release(Tag, Payload.Length, hex).ToJsonString());
+                if (url == $"{UpdateService.DownloadPrefix}{Tag}/{UpdateAsset}") return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Payload) };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }), () => Now);
+        }
+
+        public string[] Files() => [.. Directory.GetFiles(Dir).Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal)];
     }
 
     private static HttpResponseMessage Json(HttpStatusCode status, string body, TimeSpan? retryAfter = null)

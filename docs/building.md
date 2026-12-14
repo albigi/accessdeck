@@ -42,3 +42,5 @@ git push origin v0.2.0
 
 Asset names carry no version, so each release has stable download URLs: `releases/download/v0.2.0/accessdeck-win-x64.exe` pins a version and `releases/latest/download/accessdeck-win-x64.exe` follows the latest one. Tags containing `-` are published as pre-releases (never "latest").
 
+The cockpit's self-update ([Updates](usage.md#updates)) relies on this layout: the latest release's `vX.Y.Z` tag, the two exe asset names, and a SHA-256 for each (GitHub's asset digest, or `SHA256SUMS.txt`). Renaming assets or tags breaks updates from released versions.
+

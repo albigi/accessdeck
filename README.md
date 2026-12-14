@@ -38,6 +38,8 @@ gh release download        -R albigi/accessdeck -p "accessdeck-win-$arch.exe" -p
 
 Downloading from the browser works too. The binaries aren't code-signed, so Windows SmartScreen may ask for confirmation the first time; `Unblock-File` on the file avoids that. Rename the file to `accessdeck.exe` and put it on your `PATH` if you like. `accessdeck --version` shows which version you have.
 
+Releases after v0.1.1 keep themselves up to date: when a newer release is out, the status bar offers **Ctrl+U** to update and restart, keeping the file name and folder (see [Updates](docs/usage.md#updates)).
+
 ## Quick start
 
 1. **Try it without a tenant**: `accessdeck --demo` (simulated data, nothing is sent anywhere).
@@ -76,7 +78,7 @@ Every setting can also be an `ACCESSDECK_*` environment variable or a command-li
 |---|---|
 | [Tenant setup](docs/tenant-setup.md) | PIM eligibility and role settings, admin consent, TAP policy, roles operators need |
 | [Configuration](docs/configuration.md) | Config file, environment variables, command-line options, precedence |
-| [Using the cockpit](docs/usage.md) | Keys, role states, actions, favourites, tracked users |
+| [Using the cockpit](docs/usage.md) | Keys, role states, actions, favourites, tracked users, updates |
 | [PowerShell scripts](docs/scripts.md) | Non-interactive activation and TAP scripts, for automation |
 | [Building and releasing](docs/building.md) | Build, test, publish, cut a release |
 

@@ -22,6 +22,7 @@ AccessDeck uses the first file it finds:
   "auth": "broker",                           // broker | browser | devicecode
   "azure": true,                              // false: directory roles and TAPs only, no Azure Resource Manager
   "startTab": "pim",                          // pim | tap
+  "updateCheck": true,                        // false: never check GitHub for a newer release
   "defaults": { "justification": "Routine administration", "durationHours": 8, "ticketNumber": "", "ticketSystem": "" },
   "entraRoles": [ "User Administrator", { "role": "Groups Administrator", "directoryScopeId": "/administrativeUnits/<id>" } ],
   "azureRoles": [ { "role": "Contributor", "subscription": "My Subscription" }, { "role": "Reader", "scope": "/subscriptions/<id>/resourceGroups/rg" } ],
@@ -36,6 +37,7 @@ AccessDeck uses the first file it finds:
 | `auth` | `broker` | Sign-in method (cockpit). |
 | `azure` | `true` | Include Azure resource roles. |
 | `startTab` | `pim` | Tab shown at start (cockpit). |
+| `updateCheck` | `true` | Check GitHub for a newer release and offer it (cockpit, see [Updates](usage.md#updates)). |
 | `defaults.justification` | `PIM activation via AccessDeck` | Justification sent with activations. |
 | `defaults.durationHours` | `8` | Requested activation duration (clamped to policy). |
 | `defaults.ticketNumber` / `ticketSystem` | – | Ticket information, when roles require it. |
@@ -56,6 +58,7 @@ Each option (except `--home`, `--exit-after`, `--sign-out`, `--tap-reusable`, `-
 | `-u`, `--account <upn>` | `ACCESSDECK_ACCOUNT` | Expected account. |
 | `--auth broker\|browser\|devicecode` | `ACCESSDECK_AUTH` | Sign-in method. |
 | `--no-azure` | `ACCESSDECK_NO_AZURE=1` | Skip Azure Resource Manager. |
+| `--no-update-check` | `ACCESSDECK_NO_UPDATE_CHECK=1` | Don't check for a newer release. |
 | `-j`, `--justification <text>` | `ACCESSDECK_JUSTIFICATION` | Activation justification. |
 | `-d`, `--duration <hours>` | `ACCESSDECK_DURATION` | Activation duration. |
 | `--ticket <n>`, `--ticket-system <name>` | `ACCESSDECK_TICKET`, `ACCESSDECK_TICKET_SYSTEM` | Ticket information. |
@@ -81,5 +84,5 @@ $env:ACCESSDECK_TENANT = 'contoso.onmicrosoft.com'; $env:ACCESSDECK_JUSTIFICATIO
 
 ## Local state
 
-The home folder (`%LOCALAPPDATA%\AccessDeck`, or `--home` / `ACCESSDECK_HOME`) holds the per-user config, the remembered account per tenant, and the tracked TAP users per tenant. Tokens are cached by MSAL in the operating system's protected token cache (DPAPI on Windows), never in plain files.
+The home folder (`%LOCALAPPDATA%\AccessDeck`, or `--home` / `ACCESSDECK_HOME`) holds the per-user config, the remembered account per tenant, the tracked TAP users per tenant, and the result of the last update check (`update-check.json`). Tokens are cached by MSAL in the operating system's protected token cache (DPAPI on Windows), never in plain files.
 

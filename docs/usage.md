@@ -18,6 +18,7 @@ The cockpit has two tabs. **Tab / Shift+Tab** switch between them (or click a ta
 | F9 | – | save tracked users to the config (*Save to config…*) |
 | F5 | refresh (*Refresh*) | refresh (*Refresh*) |
 | Tab, Shift+Tab, F8, Ctrl+PgUp/PgDn, click | switch tab | switch tab |
+| Ctrl+U | update and restart, when the status bar offers a newer release | same |
 | F1 / Ctrl+Q | help / quit | help / quit |
 
 If nothing is checked, actions apply to the current row of the table whose frame has focus.
@@ -33,4 +34,16 @@ Focus never changes the background: the current tab, the focused frame title and
 - **Tracked users.** *Save to config* (**F9**) writes the tracked users to `tap.users` of the loaded config file (or the per-user config), keeping all other settings. The file is rewritten as plain JSON, so comments are lost. In demo mode it never writes the real config.
 - **Refresh.** Remaining times update every 30 s, and data every 5 minutes and shortly after each change.
 - **Azure sign-in.** Azure Resource Manager reuses an Azure CLI login of the same account when present, otherwise it signs in interactively. If ARM is unavailable, the cockpit continues with directory roles only.
+
+## Updates
+
+The released executable keeps itself up to date from this repository's [GitHub releases](https://github.com/albigi/accessdeck/releases).
+
+- **Check.** Shortly after start, and then at most every 6 hours, AccessDeck asks GitHub for the latest release (drafts and pre-releases are ignored). When it is newer, the status bar shows **Ctrl+U Update to v*x.y.z*** and the activity log says so. A failed check is logged once and retried later; it never interrupts you.
+- **Update and restart (Ctrl+U).** After you confirm, AccessDeck downloads the release asset for your PC's architecture (an x64 build running on Arm64 moves to the Arm64 build), checks its SHA-256 against the release (the asset digest, or `SHA256SUMS.txt`) and that it is an AccessDeck build of the offered version, removes the *downloaded from the internet* mark (as `Unblock-File` does, so SmartScreen doesn't stop it), and swaps it in place of the running exe. File name and folder stay the same, so `PATH` entries, aliases and shortcuts keep working. The cockpit then closes and the new version starts in the same terminal with the same options. **Esc** cancels the download; nothing changes until the download is verified.
+- **Previous version.** The replaced exe is kept next to the new one as `<exe>.<version>.old` (e.g. `accessdeck.exe.0.2.0.old`) until a later start removes it. To go back, close AccessDeck and run `Move-Item -Force accessdeck.exe.0.2.0.old accessdeck.exe` in its folder.
+- **Several windows.** Only one AccessDeck installs at a time. A window that finds the new version already installed by another one skips the download and just restarts.
+- **Scope.** Only the released single-file executable updates itself, and not in demo mode; builds run from source never do. The source is fixed in the code: release information from `api.github.com/repos/albigi/accessdeck`, downloads from `github.com/albigi/accessdeck/releases/download/` (which redirects to GitHub's download host). Requests use the system proxy with your Windows credentials.
+- **Turn it off** with `"updateCheck": false` in the config, `--no-update-check`, or `ACCESSDECK_NO_UPDATE_CHECK=1`.
+- **v0.1.1 and earlier** predate self-update: replace them once by hand with a newer release ([Get it](../README.md#get-it)).
 
