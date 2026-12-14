@@ -4,6 +4,7 @@ using AccessDeck.Config;
 using AccessDeck.Pim;
 using AccessDeck.Tap;
 using Terminal.Gui.App;
+using Terminal.Gui.Input;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
 
@@ -250,25 +251,38 @@ internal static class Dialogs
     /// <summary>
     /// Modal progress dialog shown until <paramref name="task"/> completes: the rest of the cockpit is blocked and keys are
     /// ignored, so an action cannot be started twice or appear to be lost. Results are shown by the caller afterwards.
+    /// With <paramref name="cancel"/>, Esc cancels it (the dialog stays until the task has stopped).
     /// </summary>
-    public static void Wait(IApplication app, string message, Task task)
+    public static void Wait(IApplication app, string message, Task task, CancellationTokenSource? cancel = null)
     {
         var started = DateTime.Now;
+        var cancelling = false;
         // Loop in case something stops the dialog early (e.g. an application-level quit request).
         while (!task.IsCompleted)
         {
-            using var d = new Dialog { Title = WaitTitle, Width = Math.Clamp(message.Length + 12, 50, 90), Height = 7 };
+            var width = Math.Clamp(Math.Max(message.Length, cancel is null ? 0 : 50) + 12, 50, 90);
+            using var d = new Dialog { Title = WaitTitle, Width = width, Height = 7 };
             var spinner = new SpinnerView { X = 1, Y = 1, AutoSpin = true, Visible = true };
             var text = new Label { X = 4, Y = 1, Width = Dim.Fill(1), Text = message };
             var elapsed = new Label { X = 4, Y = 3, Width = Dim.Fill(1), Text = "Waiting for the service…" };
             d.Add(spinner, text, elapsed);
-            d.KeyDown += (_, key) => key.Handled = true;
+            d.KeyDown += (_, key) =>
+            {
+                if (cancel is not null && key == Key.Esc && !cancelling)
+                {
+                    cancelling = true;
+                    try { cancel.Cancel(); }
+                    catch (ObjectDisposedException) { }
+                }
+                key.Handled = true;
+            };
             var running = true;
             app.TimedEvents?.Add(TimeSpan.FromMilliseconds(100), () =>
             {
                 if (!running) return false;
                 if (task.IsCompleted) { app.RequestStop(d); return false; }
-                elapsed.Text = $"{DateTime.Now - started:mm\\:ss} elapsed · waiting for the service…";
+                var status = cancelling ? "cancelling…" : cancel is null ? "waiting for the service…" : "waiting for the service… · Esc cancels";
+                elapsed.Text = $"{DateTime.Now - started:mm\\:ss} elapsed · {status}";
                 return true;
             });
             app.Run(d);
@@ -284,6 +298,7 @@ internal static class Dialogs
               ↑ / ↓             move through the rows; past the first/last row, move between tables and button bars
               ← / →             move between the buttons of a button bar (Enter / Space presses the button)
               Space / Enter     check / uncheck row     Ctrl+A               check / uncheck all rows
+              Ctrl+U            update and restart, when the status bar offers a newer release
               Ctrl+Q            quit
 
             PIM roles tab                       (buttons: Activate, Favorites, Clear, Refresh / Deactivate, Refresh)

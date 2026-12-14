@@ -37,6 +37,8 @@ public sealed class AppConfig
     /// <summary>"azure": false skips Azure Resource Manager (directory roles and TAPs only).</summary>
     public bool Azure { get; set; } = true;
     public StartTab StartTab { get; set; } = StartTab.Pim;
+    /// <summary>"updateCheck": false stops the periodic check for a newer GitHub release.</summary>
+    public bool UpdateCheck { get; set; } = true;
     public RoleDefaults Defaults { get; set; } = new();
     public List<FavoriteRole> EntraFavorites { get; } = [];
     public List<FavoriteRole> AzureFavorites { get; } = [];
@@ -65,6 +67,7 @@ public sealed class AppConfig
         if (o.Auth is { } auth) Auth = auth;
         if (o.Azure is { } azure) Azure = azure;
         if (o.Tab is { } tab) StartTab = tab;
+        if (o.UpdateCheck is { } updateCheck) UpdateCheck = updateCheck;
         if (o.Justification is { } j) Defaults.Justification = j;
         if (o.DurationHours is { } d) Defaults.DurationHours = d;
         if (o.TicketNumber is { } tn) Defaults.TicketNumber = tn;
@@ -94,6 +97,7 @@ public sealed class AppConfig
         if (root.Str("auth") is { } auth)
             cfg.Auth = Enum.TryParse<AuthMode>(auth, ignoreCase: true, out var m) ? m : throw new InvalidDataException($"Config 'auth': unknown mode '{auth}'.");
         cfg.Azure = root.Bool("azure") ?? cfg.Azure;
+        cfg.UpdateCheck = root.Bool("updateCheck") ?? cfg.UpdateCheck;
         if (root.Str("startTab") is { } tab)
             cfg.StartTab = Enum.TryParse<StartTab>(tab, ignoreCase: true, out var startTab) ? startTab : throw new InvalidDataException($"Config 'startTab': unknown tab '{tab}'.");
 

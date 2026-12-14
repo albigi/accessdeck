@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using AccessDeck.Config;
 using AccessDeck.Pim;
 using AccessDeck.Tap;
+using AccessDeck.Update;
 using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Input;
@@ -21,6 +22,12 @@ public sealed class CockpitContext
     public required string Identity { get; init; }
     public required string Connections { get; init; }
     public bool Demo { get; init; }
+    /// <summary>Self-update; null when this build can't update itself (dotnet run, demo, tests).</summary>
+    public IUpdater? Updater { get; init; }
+    /// <summary>The version this process was updated from (set after an update restart).</summary>
+    public string? UpdatedFrom { get; init; }
+    /// <summary>Delay before the first update check, so it doesn't compete with sign-in and the first refresh.</summary>
+    public TimeSpan UpdateCheckDelay { get; init; } = TimeSpan.FromSeconds(10);
 }
 
 /// <summary>Main cockpit: PIM roles tab (eligible + active tables), TAP tab, activity log and F-key actions.</summary>
@@ -48,6 +55,9 @@ public sealed class CockpitWindow : Window
     private readonly ListView _logView;
     private readonly ObservableCollection<string> _log = [];
     private readonly Shortcut _f2, _f3, _f4, _f6, _f7, _f9;
+    /// <summary>Ctrl+U "Update to vX": hidden until a newer release is found.</summary>
+    private readonly Shortcut _update;
+    private readonly StatusBar _statusBar;
     /// <summary>Arrow-key focus chain per tab: a table, then its button bar, and so on (the activity log follows the last stop).</summary>
     private readonly View[][] _pimStops, _tapStops;
 
@@ -62,6 +72,17 @@ public sealed class CockpitWindow : Window
     private volatile bool _closed;
     /// <summary>Activation requests accepted by PIM but not yet visible as active assignments, by role key.</summary>
     private readonly Dictionary<string, (string Status, DateTimeOffset At)> _requested = [];
+    /// <summary>Cancelled when the window closes; stops background work and update checks.</summary>
+    private readonly CancellationTokenSource _lifetime = new();
+    private string? _offeredTag, _offeredNotes;
+    private bool _checkingUpdate, _updateFailureLogged;
+    private DateTimeOffset _nextUpdateCheck = DateTimeOffset.MaxValue;
+
+    /// <summary>Set when the user installed an update; Program restarts into it after the window closes.</summary>
+    public RestartRequest? Restart { get; private set; }
+
+    /// <summary>The Activity log, oldest first (the pane shows only its tail).</summary>
+    internal IReadOnlyList<string> ActivityLog => _log;
 
     public CockpitWindow(IApplication app, CockpitContext ctx)
     {
@@ -123,16 +144,18 @@ public sealed class CockpitWindow : Window
         _f6 = Shortcut(Key.F6, "Clear", () => Dispatch(ClearPimChecks, DiscoverUsers));
         _f7 = Shortcut(Key.F7, "Untrack", () => Dispatch(() => { }, RemoveUsers));
         _f9 = Shortcut(Key.F9, "Save", () => Dispatch(() => { }, SaveUsersToConfig));
-        var statusBar = new StatusBar(
+        _update = Shortcut(Key.U.WithCtrl, "Update", UpdateNow);
+        _statusBar = new StatusBar(
         [
-            // Global keys first, then tab-specific actions; F7/F9 are last because they are hidden on the PIM tab.
+            // Global keys first, then tab-specific actions; F7/F9 are last because they are hidden on the PIM tab (hidden
+            // items keep their space). The update offer is inserted first only once there is one (ApplyUpdateCheck).
             Shortcut(Key.F1, "Help", () => Dialogs.Help(_app, _ctx.Demo)),
             Shortcut(Key.Q.WithCtrl, "Quit", () => _app.RequestStop()),
             Shortcut(Key.F5, "Refresh", () => Dispatch(() => RefreshPim(), () => RefreshTap())),
             _f2, _f3, _f4, _f6, _f7, _f9,
         ]);
 
-        Add(_header, _spinner, _status, _pimTabLabel, _tapTabLabel, tabHint, content, logFrame, statusBar);
+        Add(_header, _spinner, _status, _pimTabLabel, _tapTabLabel, tabHint, content, logFrame, _statusBar);
 
         KeyDown += (_, key) =>
         {
@@ -168,10 +191,22 @@ public sealed class CockpitWindow : Window
             var idle = _refreshing == 0 && !_acting;
             if (idle && _pimRefreshed is { } p && now - p > AutoRefresh) RefreshPim(quiet: true);
             else if (idle && _tapRefreshed is { } t && now - t > AutoRefresh) RefreshTap(quiet: true);
+            CheckForUpdate();
             return true;
         });
 
         Log(ctx.Demo ? "Demo mode — data is simulated, nothing is sent to a tenant." : $"Signed in as {ctx.Identity}. Press F1 for help.");
+        if (ctx.UpdatedFrom is { } from) Log($"✔ Updated AccessDeck from v{from} to v{ctx.Updater?.CurrentVersion ?? Options.AppVersion}.");
+        if (ctx.Updater is { } updater)
+        {
+            Later(TimeSpan.Zero, () => _ = Task.Run(() =>
+            {
+                var removed = updater.Cleanup();
+                if (removed.Count > 0) Log($"Removed previous version(s) left by an update: {string.Join(", ", removed)}.");
+            }));
+            _nextUpdateCheck = DateTimeOffset.UtcNow + ctx.UpdateCheckDelay;
+            Later(ctx.UpdateCheckDelay, CheckForUpdate);
+        }
         // Start on the configured tab's first table (the default focus would otherwise land on the last focusable view).
         Later(TimeSpan.Zero, () =>
         {
@@ -620,8 +655,11 @@ public sealed class CockpitWindow : Window
     protected override void Dispose(bool disposing)
     {
         _closed = true;
+        try { _lifetime.Cancel(); }
+        catch (AggregateException) { }
         try { _app.Keyboard.KeyDown -= OnAppKeyDown; }
         catch (Exception ex) when (ex is ObjectDisposedException or NullReferenceException) { }
+        if (disposing && _update.SuperView is null) _update.Dispose();
         base.Dispose(disposing);
     }
 
@@ -631,9 +669,10 @@ public sealed class CockpitWindow : Window
         _refreshing++;
         _spinner.Visible = true;
         _status.Text = label;
+        var ct = _lifetime.Token;
         _ = Task.Run(async () =>
         {
-            try { await work(CancellationToken.None); }
+            try { await work(ct); }
             catch (Exception ex) { Log($"✖ {label.TrimEnd('…')} failed: {ex.Message}"); }
             finally
             {
@@ -649,21 +688,32 @@ public sealed class CockpitWindow : Window
 
     /// <summary>
     /// Runs a user action off the UI thread behind a modal progress dialog, so it is obvious that it is running and
-    /// nothing else can be started meanwhile. Returns the result, or null when the action threw (already reported).
+    /// nothing else can be started meanwhile. Returns the result, or null when the action threw (already reported) or
+    /// was cancelled (<paramref name="cancellable"/>: Esc in the progress dialog).
     /// </summary>
-    private T? RunAction<T>(string label, Func<CancellationToken, Task<T>> work) where T : class
+    private T? RunAction<T>(string label, Func<CancellationToken, Task<T>> work, bool cancellable = false) where T : class
     {
         if (_acting) { Log("Another action is still running; wait for it to finish."); return null; }
         _acting = true;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         try
         {
-            var task = Task.Run(() => work(CancellationToken.None));
-            Dialogs.Wait(_app, label, task);
-            if (!task.IsFaulted) return task.Result;
-            var error = task.Exception!.GetBaseException().Message;
-            Log($"✖ {label.TrimEnd('…')} failed: {error}");
-            MessageBox.ErrorQuery(_app, "Action failed", $"{label.TrimEnd('…')} failed:\n\n{error}", "_OK");
-            return null;
+            var task = Task.Run(() => work(cts.Token));
+            Dialogs.Wait(_app, label, task, cancellable ? cts : null);
+            try { return task.GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested)
+            {
+                Log($"{label.TrimEnd('…')} cancelled.");
+                return null;
+            }
+            catch (Exception ex)
+            {
+                // Update errors are written for the user; for anything else the innermost cause is the useful part.
+                var error = ex is UpdateException ? ex.Message : ex.GetBaseException().Message;
+                Log($"✖ {label.TrimEnd('…')} failed: {(ex is UpdateException ? error.Split('\n')[0] : error)}");
+                MessageBox.ErrorQuery(_app, "Action failed", $"{label.TrimEnd('…')} failed:\n\n{error}", "_OK");
+                return null;
+            }
         }
         finally { _acting = false; }
     }
@@ -674,6 +724,62 @@ public sealed class CockpitWindow : Window
         foreach (var r in results) Log($"{(r.Success ? "✔" : "✖")} {r.Target}: {r.Status}{(string.IsNullOrEmpty(r.Detail) ? "" : $" — {r.Detail}")}");
         var ok = results.Count(r => r.Success);
         Log($"{(ok == results.Count ? "✔" : "✖")} {action}: {ok} of {results.Count} succeeded{(ok == results.Count ? "" : $", {results.Count - ok} failed")}.");
+    }
+
+    #endregion
+
+    #region Update
+
+    /// <summary>Starts a background update check when one is due (the updater throttles GitHub requests across launches).</summary>
+    private void CheckForUpdate()
+    {
+        if (_ctx.Updater is not { } updater || !_ctx.Config.UpdateCheck || _checkingUpdate || _closed || DateTimeOffset.UtcNow < _nextUpdateCheck) return;
+        _checkingUpdate = true;
+        var ct = _lifetime.Token;
+        _ = Task.Run(async () =>
+        {
+            UpdateCheckResult result;
+            try { result = await updater.CheckAsync(ct); }
+            catch (Exception ex) { result = new UpdateCheckResult(UpdateCheckStatus.Failed, DateTimeOffset.UtcNow + UpdateService.CheckInterval, Error: ex.Message); }
+            Ui(() => ApplyUpdateCheck(result));
+        });
+    }
+
+    private void ApplyUpdateCheck(UpdateCheckResult result)
+    {
+        _checkingUpdate = false;
+        _nextUpdateCheck = result.NextCheck;
+        if (result is { Status: UpdateCheckStatus.Available, Tag: { } tag } && tag != _offeredTag)
+        {
+            _offeredTag = tag;
+            _offeredNotes = result.NotesUrl;
+            _update.Title = $"Update to {tag}";
+            // Its Ctrl+U application binding is registered when it joins the status bar.
+            if (_update.SuperView is null) _statusBar.AddShortcutAt(0, _update);
+            SetNeedsLayout();
+            Log($"AccessDeck {tag} is available (you have v{_ctx.Updater!.CurrentVersion}). Press Ctrl+U to update and restart.");
+        }
+        else if (result.Status == UpdateCheckStatus.Failed && !_updateFailureLogged)
+        {
+            // Once per session: a network that blocks GitHub shouldn't fill the log.
+            _updateFailureLogged = true;
+            Log($"⚠ Couldn't check for AccessDeck updates: {result.Error}");
+        }
+    }
+
+    /// <summary>Ctrl+U: confirm, then download, verify and install the offered release, and restart into it.</summary>
+    private void UpdateNow()
+    {
+        if (_ctx.Updater is not { } updater || _offeredTag is not { } tag || _closed || _acting || !ReferenceEquals(_app.TopRunnable, this)) return;
+        var message = $"Update AccessDeck from v{updater.CurrentVersion} to {tag}?\n\n" +
+            $"Release notes: {_offeredNotes ?? UpdateService.ReleasesPage}\n\n" +
+            "The release is downloaded from GitHub, its SHA-256 is verified and it replaces this exe.\n" +
+            "AccessDeck then restarts in this terminal; you may have to sign in again.";
+        if (!Dialogs.Confirm(_app, "Update AccessDeck", message, "_Update and restart")) return;
+        if (RunAction($"Downloading AccessDeck {tag}…", ct => updater.PrepareAsync(tag, ct), cancellable: true) is not { } restart) return;
+        Restart = restart;
+        Log($"✔ AccessDeck {restart.ToVersion} is installed; restarting…");
+        _app.RequestStop();
     }
 
     #endregion

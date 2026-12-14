@@ -33,6 +33,7 @@ public sealed class Options
     public List<string> TapUsers { get; } = [];
     public bool? Azure { get; set; }
     public StartTab? Tab { get; set; }
+    public bool? UpdateCheck { get; set; }
     public string? Home { get; set; }
     public bool Demo { get; set; }
     public string? Driver { get; set; }
@@ -62,6 +63,7 @@ public sealed class Options
         new("tap-user", null, "upn", true, true, (o, v) => o.TapUsers.Add(v)),
         new("no-azure", null, null, true, false, (o, v) => o.Azure = !Flag(v)),
         new("tab", null, "pim|tap", true, false, (o, v) => o.Tab = ParseTab(v)),
+        new("no-update-check", null, null, true, false, (o, v) => o.UpdateCheck = !Flag(v)),
         new("home", null, "dir", false, false, (o, v) => o.Home = v),
         new("demo", null, null, true, false, (o, v) => o.Demo = Flag(v)),
         new("driver", null, "name", true, false, (o, v) => o.Driver = v),
@@ -156,6 +158,7 @@ public sealed class Options
 
         Other
               --tab pim|tap          Tab shown at start.
+              --no-update-check      Don't check GitHub for a newer release (overrides updateCheck).
               --home <dir>           Folder for local state, sign-in records and the user config (default %LOCALAPPDATA%\AccessDeck).
               --demo                 Simulated tenant; explore the UI without signing in.
               --sign-out             Forget saved sign-in records and exit.

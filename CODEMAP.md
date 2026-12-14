@@ -17,7 +17,8 @@ Program ─┬─> Options ─> AppConfig ─> AppState            (settings: CL
          ├─> PimService ─> RestClient                    (implements IPimBackend: Graph directory roles, ARM Azure roles)
          ├─> TapService ─> RestClient                    (implements ITapBackend: Graph TAP methods, user search)
          ├─> DemoPimBackend, DemoTapBackend              (--demo: same interfaces, simulated data, no network)
-         └─> CockpitWindow ─┬─> IPimBackend, ITapBackend, AppConfig, AppState
+         ├─> UpdateService ◁─ IUpdater                   (self-update from GitHub releases; Relaunch after the UI closes)
+         └─> CockpitWindow ─┬─> IPimBackend, ITapBackend, IUpdater, AppConfig, AppState
                             └─> Dialogs                   (modal forms, results, help)
 PimService, TapService, CockpitWindow ─> Format, Identity, JsonExtensions (shared helpers)
 
@@ -28,7 +29,7 @@ scripts/*.ps1 ─> scripts/AccessDeck.Common.psm1         (config lookup, Graph/
 
 | Path | Responsibility | Key symbols |
 |---|---|---|
-| `src/AccessDeck/Program.cs` | Entry point: parse options, resolve config, sign in (`/me`, identity check), probe ARM, build `CockpitContext` (real or demo), run the UI. | top-level statements, `ProbeArmAsync` |
+| `src/AccessDeck/Program.cs` | Entry point: parse options, resolve config, sign in (`/me`, identity check), probe ARM, build `CockpitContext` (real or demo, with the updater), run the UI, then relaunch into an installed update. | top-level statements, `ProbeArmAsync` |
 | `src/AccessDeck/Config/Options.cs` | Command-line and `ACCESSDECK_*` env parsing from one table of option definitions; help text; version. | `Options.Parse`, `Defs`, `EnvName`, `HelpText`, `AppVersion`, `StartTab` |
 | `src/AccessDeck/Config/AppConfig.cs` | `accessdeck.json` (or legacy `pim-config.json`) discovery, loading, merging options on top, saving tracked TAP users. | `AppConfig.Resolve/Find/Load/Apply/SaveTapUsers`, `RoleDefaults`, `TapDefaults`, `FavoriteRole` |
 | `src/AccessDeck/Config/AppState.cs` | Per-user state folder (`%LOCALAPPDATA%\AccessDeck` or `ACCESSDECK_HOME`): tracked TAP users per tenant, sign-in records. Never tokens or TAP codes. | `AppState.Directory/Load/Track/Save`, `TrackedUser` |
@@ -40,13 +41,15 @@ scripts/*.ps1 ─> scripts/AccessDeck.Common.psm1         (config lookup, Graph/
 | `src/AccessDeck/Tap/TapModels.cs` | TAP model, state machine and backend contract. | `ITapBackend`, `TapInfo.StateAt/IsStale`, `TapState`, `TapUserRow`, `TapRequest`, `TapIssueResult` |
 | `src/AccessDeck/Tap/TapService.cs` | Per-user TAP list, issue (deletes the existing TAP first), delete, user search, discovery via the auth-methods registration report. | `LoadAsync`, `SearchUsersAsync`, `DiscoverAsync`, `IssueAsync`, `DeleteAsync`, `ErrorHint` |
 | `src/AccessDeck/Demo/DemoBackends.cs` | In-memory implementations with simulated latency for `--demo` and the UI test. | `DemoPimBackend`, `DemoTapBackend`, `SeedUsers`, `Latency` |
-| `src/AccessDeck/Ui/CockpitWindow.cs` | Terminal.Gui main window: PIM tab (eligible + active tables), TAP tab, activity log, F-keys, tab strip, auto-refresh. Regions: layout, tables, background work, PIM actions, TAP actions. | `CockpitContext`, `RefreshPim`, `ApplySnapshot`, `ActivatePim`, `DeactivatePim`, `RefreshTap`, `IssueTap`, `DeleteTap`, `RunBackground`, `RunAction`, `Ui`, `Log` |
-| `src/AccessDeck/Ui/Dialogs.cs` | Modal dialogs: activation form, TAP form, add users, results, confirm, wait spinner, help; clipboard. | `Dialogs.Activate/IssueTap/AddUsers/Results/TapResults/Wait/Help`, `ParseHours`, `ParseStart`, `Clip` |
+| `src/AccessDeck/Update/UpdateModels.cs` | Self-update contract and results; SemVer parsing and precedence. | `IUpdater`, `UpdateCheckResult`, `UpdateOffer`, `RestartRequest`, `UpdateException`, `SemVersion.TryParse/TryParseTag` |
+| `src/AccessDeck/Update/UpdateService.cs` | Self-update from this repo's GitHub releases (compile-time constant source): throttled check cached in `update-check.json`, download with size cap and SHA-256 (asset digest or `SHA256SUMS.txt`), version-resource check, MOTW removal, in-place `File.Replace` swap keeping `<exe>.<ver>.old`, install lock, cleanup of old builds, relaunch in the same console. | `UpdateService.ForThisProcess/CheckAsync/PrepareAsync/Cleanup/Relaunch`, `ParseRelease`, `TryLock`, `ReadVersion`, `Unblock`, `Feed` |
+| `src/AccessDeck/Ui/CockpitWindow.cs` | Terminal.Gui main window: PIM tab (eligible + active tables), TAP tab, activity log, F-keys, tab strip, auto-refresh, update offer (Ctrl+U). Regions: layout, tables, background work, update, PIM actions, TAP actions. | `CockpitContext`, `RefreshPim`, `ApplySnapshot`, `ActivatePim`, `DeactivatePim`, `RefreshTap`, `IssueTap`, `DeleteTap`, `CheckForUpdate`, `UpdateNow`, `Restart`, `RunBackground`, `RunAction`, `Ui`, `Log` |
+| `src/AccessDeck/Ui/Dialogs.cs` | Modal dialogs: activation form, TAP form, add users, results, confirm, wait spinner (optionally Esc-cancellable), help; clipboard. | `Dialogs.Activate/IssueTap/AddUsers/Results/TapResults/Confirm/Wait/Help`, `ParseHours`, `ParseStart`, `Clip` |
 | `src/AccessDeck/Format.cs` | Durations, remaining time, local times. | `Format.Duration/Remaining/Local/Hours` |
 | `src/AccessDeck/Identity.cs` | Expected-account check incl. B2B guest UPN form (`user_domain#EXT#@tenant`). | `Identity.Matches` |
-| `src/AccessDeck/AccessDeck.csproj` | App project; single-file self-contained publish when a runtime id is given; `InternalsVisibleTo` tests. | |
-| `tests/AccessDeck.Tests/CoreTests.cs` | Unit tests: options/config precedence, policy parsing, scope matching, TAP state, date parsing, claims extraction, `RestClient` paging/retry/step-up and `TapService` with a fake handler. | |
-| `tests/AccessDeck.Tests/CockpitUiTests.cs` | Headless end-to-end UI run on the demo backends (activate favourites, issue TAP) asserting on rendered screens. | |
+| `src/AccessDeck/AccessDeck.csproj` | App project; single-file self-contained publish when a runtime id is given (stamps the `AccessDeck.SingleFile` marker that enables self-update); `InternalsVisibleTo` tests. | |
+| `tests/AccessDeck.Tests/CoreTests.cs` | Unit tests: options/config precedence, policy parsing, scope matching, TAP state, date parsing, claims extraction, `RestClient` paging/retry/step-up and `TapService` with a fake handler, `UpdateService` check/verify/swap/cleanup. | |
+| `tests/AccessDeck.Tests/CockpitUiTests.cs` | Headless end-to-end UI runs on the demo backends (activate favourites, issue TAP; update offer with a fake `IUpdater`) asserting on rendered screens. | |
 | `tests/AccessDeck.Tests/AccessDeck.Tests.csproj` | xUnit v3 test project (also an executable). | |
 | `scripts/AccessDeck.Common.psm1` | Shared script module: config discovery, Graph sign-in and token capture from the Graph SDK session, background `az` token, concurrent `HttpClient` engine with paging and retries. | `Connect-AccessDeckGraph`, `Start-/Complete-ArmTokenRequest`, `New-ApiRequest`, `Invoke-ApiRequests`, `Set-AccessDeckHttpClient` (test hook) |
 | `scripts/Invoke-PimActivation.ps1` | Non-interactive activation/deactivation of configured roles in dependency-ordered concurrent rounds. | `New-WorkItem`, `Limit-Duration`, `Get-PolicyMaxDuration` |
@@ -69,6 +72,7 @@ single-file publish smoke test, script parse + PSScriptAnalyzer, hook syntax), `
 - **Activate**: `ActivatePim` → `Dialogs.Activate` → `RunAction` → `PimService.ActivateAsync` (policies, clamp to max, Graph POST `roleAssignmentScheduleRequests` / ARM PUT) → `LogResults` → refresh.
 - **Step-up (MFA / auth context)**: failed response → `RestClient.ExtractClaims` → `ClaimsChallenge` event (logged) → `TokenProvider.GetTokenAsync(claims)` → request retried once.
 - **TAP issue**: `IssueTap` → `Dialogs.IssueTap` → `TapService.IssueAsync` (delete existing, POST new) → `Dialogs.TapResults` (code shown once, copy to clipboard).
+- **Self-update**: `CheckForUpdate` (10 s after start, then on the 30 s tick, throttled to 6 h) → `UpdateService.CheckAsync` (`/releases/latest`) → status-bar Ctrl+U → `UpdateNow` → `Dialogs.Confirm` → `RunAction` → `PrepareAsync` (re-read release by tag, `TryLock`, download, verify, stage `<exe>.new`, `File.Replace`) → `Restart` set, window stops → `Program` → `Relaunch` (same args, `ACCESSDECK_UPDATED_FROM`, parent waits) → new process logs the update and `Cleanup` deletes old builds.
 
 ## Change recipes
 
@@ -85,3 +89,6 @@ single-file publish smoke test, script parse + PSScriptAnalyzer, hook syntax), `
 - Tenant-wide ARM `asTarget()` can fail for some accounts; `LoadAzureAsync` falls back to per-subscription queries.
 - UI state changes only on the UI thread: wrap them in `Ui(...)` from background work; user actions go through `RunAction` (one at a time, modal), refreshes through `RunBackground`.
 - PowerShell: `-like` treats `?` as a wildcard (bad for URL matching); `ForEach-Object <Method>` honours `-WhatIf`; `ConvertFrom-Json` turns ISO strings into `DateTime`.
+- Self-update: a running exe can be renamed (that's what `File.Replace` does to it) but not deleted, so the `.old` backup is removed by a later start; `File.Replace` carries the Zone.Identifier stream over, so `Unblock` runs after the swap too.
+- Unknown command-line options are fatal, so the restarted process learns it was updated from the `ACCESSDECK_UPDATED_FROM` env var, not a flag; the parent stays alive (ignoring Ctrl+C) until the child exits so the console isn't handed back to the shell.
+- Terminal.Gui `StatusBar`: a hidden `Shortcut` still takes its width, so the update shortcut is inserted only when an update is offered (its Ctrl+U app binding also exists only then).

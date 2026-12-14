@@ -2,6 +2,7 @@ using System.Text;
 using AccessDeck.Config;
 using AccessDeck.Demo;
 using AccessDeck.Ui;
+using AccessDeck.Update;
 using Terminal.Gui.App;
 using Terminal.Gui.Input;
 using Terminal.Gui.Testing;
@@ -168,5 +169,120 @@ public sealed class CockpitUiTests
         Assert.Contains("tap.users", byStep["save-dialog"]);
         Assert.Contains("accessdeck.demo.json", byStep["save-dialog"]);
         Assert.Contains("Lifetime", byStep["issue-dialog"]);
+    }
+
+    [Fact]
+    public void Cockpit_OffersUpdateInStatusBarAndConfirmsBeforeInstalling()
+    {
+        Environment.SetEnvironmentVariable("ACCESSDECK_HOME", Directory.CreateTempSubdirectory("accessdeck-ui").FullName);
+        var updater = new FakeUpdater();
+        var ctx = new CockpitContext
+        {
+            Pim = new DemoPimBackend { Latency = TimeSpan.FromMilliseconds(20) },
+            Tap = new DemoTapBackend { Latency = TimeSpan.FromMilliseconds(20) },
+            Config = new AppConfig { TenantId = "demo" },
+            State = new AppState(),
+            StateKey = "demo",
+            Identity = "demo.admin@contoso.com",
+            Connections = "Graph ● ARM ●",
+            Demo = true,
+            Updater = updater,
+            UpdatedFrom = "0.0.9",
+            UpdateCheckDelay = TimeSpan.Zero,
+        };
+
+        using var app = Application.Create();
+        app.Init("ansi");
+        app.Driver!.SetScreenSize(160, 45);
+        using var window = new CockpitWindow(app, ctx);
+        var screens = Drive(app, window,
+        [
+            ("offered", "Update to v9.9.9", [Key.U.WithCtrl]),
+            ("confirm", "Update and restart", [Key.Esc]),
+            ("declined", null, [Key.Tab]),
+            ("tap-tab", "▸ Temporary Access Pass", [Key.F1]),
+            ("help", "update and restart", [Key.U.WithCtrl]),
+            ("help-after-ctrl-u", null, [Key.Esc]),
+        ]);
+
+        File.WriteAllText(Path.Combine(Path.GetTempPath(), "accessdeck-ui-update.txt"), string.Join("\n\n", screens.Select(s => $"== {s.Key}\n{s.Value}")));
+        var log = string.Join("\n", window.ActivityLog);
+        Assert.Contains("Updated AccessDeck from v0.0.9 to v0.1.0", log);
+        Assert.Contains("AccessDeck v9.9.9 is available (you have v0.1.0)", log);
+        Assert.Contains("Removed previous version(s) left by an update: accessdeck.exe.0.0.9.old", log);
+        Assert.Contains("Update AccessDeck from v0.1.0 to v9.9.9", screens["confirm"]);
+        Assert.DoesNotContain("Update and restart", screens["declined"]);
+        Assert.Contains("Update to v9.9.9", screens["tap-tab"]);
+        Assert.DoesNotContain("Update and restart", screens["help-after-ctrl-u"]);
+        Assert.Equal(0, updater.Prepared);
+        Assert.Null(window.Restart);
+    }
+
+    /// <summary>
+    /// Runs the cockpit, capturing a screen per step (after waiting for its text, if any) and then sending its keys; stops
+    /// after the last step.
+    /// </summary>
+    private static Dictionary<string, string> Drive(IApplication app, CockpitWindow window, (string Label, string? WaitFor, Key[] Keys)[] steps)
+    {
+        var injector = app.GetInputInjector();
+        var screens = new Dictionary<string, string>();
+        Exception? failure = null;
+        var i = 0;
+        var waits = 0;
+        app.TimedEvents!.Add(TimeSpan.FromMilliseconds(250), () =>
+        {
+            try
+            {
+                app.LayoutAndDraw(true);
+                if (i >= steps.Length)
+                {
+                    app.RequestStop(app.TopRunnable);
+                    return i++ < steps.Length + 6;
+                }
+                var screen = app.Driver!.ToString()!;
+                if (steps[i].WaitFor is { } needle && !screen.Contains(needle) && waits++ < 80) return true;
+                waits = 0;
+                var (label, _, keys) = steps[i++];
+                screens[label] = screen;
+                // From a one-shot timer: a key that opens a modal dialog starts a nested run loop.
+                app.TimedEvents.Add(TimeSpan.Zero, () =>
+                {
+                    foreach (var k in keys) injector.InjectKey(k, new InputInjectionOptions { Mode = InputInjectionMode.Direct });
+                    return false;
+                });
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+                app.RequestStop(app.TopRunnable);
+                return false;
+            }
+        });
+        using var watchdog = new Timer(_ => app.Invoke(() =>
+        {
+            failure ??= new TimeoutException($"UI test stalled at step {i}.");
+            while (app.TopRunnable is { } top) { app.RequestStop(top); if (top == window) break; }
+        }), null, TimeSpan.FromSeconds(120), System.Threading.Timeout.InfiniteTimeSpan);
+        app.Run(window);
+        Assert.Null(failure);
+        return screens;
+    }
+
+    private sealed class FakeUpdater : IUpdater
+    {
+        public int Prepared { get; private set; }
+        public string CurrentVersion => "0.1.0";
+
+        public Task<UpdateCheckResult> CheckAsync(CancellationToken ct)
+            => Task.FromResult(new UpdateCheckResult(UpdateCheckStatus.Available, DateTimeOffset.UtcNow.AddHours(6), "v9.9.9", UpdateService.ReleasesPage));
+
+        public Task<RestartRequest> PrepareAsync(string tag, CancellationToken ct)
+        {
+            Prepared++;
+            return Task.FromException<RestartRequest>(new UpdateException("Not in tests."));
+        }
+
+        public IReadOnlyList<string> Cleanup() => ["accessdeck.exe.0.0.9.old"];
     }
 }

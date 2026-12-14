@@ -5,6 +5,7 @@
   "auth": "broker",
   "azure": true,
   "startTab": "pim",
+  "updateCheck": true,
   "defaults": {
     "justification": "Routine administration",
     "durationHours": 8,
