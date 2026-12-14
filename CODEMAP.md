@@ -79,6 +79,7 @@ single-file publish smoke test, script parse + PSScriptAnalyzer, hook syntax), `
 
 ## Gotchas
 
+- `System.Text.Json` is referenced directly to override the older version pulled in by `Terminal.Gui` via `Microsoft.Extensions.Configuration.Json`.
 - Graph and ARM use different casing for the same field: `afterDuration` (Graph) vs `AfterDuration` (ARM), and ARM also needs `endDateTime: null`.
 - `RoleAssignmentExists` means the role is already active: report success, not failure.
 - Tenant-wide ARM `asTarget()` can fail for some accounts; `LoadAzureAsync` falls back to per-subscription queries.
