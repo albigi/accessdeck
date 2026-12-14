@@ -8,7 +8,7 @@
 - **PIM roles**: see every directory (Entra ID) and Azure role you are eligible for, which ones are active and for how long, and activate or deactivate several at once.
 - **Temporary Access Passes**: track users, see whether each has a TAP and until when, and issue or delete TAPs in bulk.
 
-[![screen](/docs/assets/screen.png)]
+![AccessDeck in demo mode showing eligible and active PIM roles](docs/assets/demo.png)
 
 
 > Community project, not an official Microsoft product.
