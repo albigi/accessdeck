@@ -99,7 +99,7 @@ public sealed class AppConfig
         cfg.Azure = root.Bool("azure") ?? cfg.Azure;
         cfg.UpdateCheck = root.Bool("updateCheck") ?? cfg.UpdateCheck;
         if (root.Str("startTab") is { } tab)
-            cfg.StartTab = Enum.TryParse<StartTab>(tab, ignoreCase: true, out var startTab) ? startTab : throw new InvalidDataException($"Config 'startTab': unknown tab '{tab}'.");
+            cfg.StartTab = Enum.TryParse<StartTab>(tab, ignoreCase: true, out var startTab) && Enum.IsDefined(startTab) ? startTab : throw new InvalidDataException($"Config 'startTab': unknown tab '{tab}'.");
 
         var d = root.At("defaults");
         cfg.Defaults.Justification = d.Str("justification") ?? cfg.Defaults.Justification;

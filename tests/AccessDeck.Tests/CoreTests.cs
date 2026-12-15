@@ -100,6 +100,9 @@ public sealed class CoreTests
         Assert.False(AppConfig.Resolve(Options.Parse(["--no-config", "--no-update-check"], _ => null)).UpdateCheck);
 
         Assert.Throws<OptionsException>(() => AppConfig.Resolve(Options.Parse(["-c", Path.Combine(dir, "missing.json")], _ => null)));
+
+        File.WriteAllText(path, """{ "startTab": "3" }""");
+        Assert.Throws<InvalidDataException>(() => AppConfig.Load(path));
     }
 
     [Fact]
