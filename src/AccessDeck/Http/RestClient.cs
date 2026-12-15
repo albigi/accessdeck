@@ -90,6 +90,9 @@ public sealed partial class RestClient(ITokenProvider tokens, HttpClient? http =
                 var token = await tokens.GetTokenAsync(api, scopes, claims, ct);
                 using var msg = new HttpRequestMessage(method, absolute);
                 msg.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                // Graph advanced queries need it; everything else stays strongly consistent (read-after-write).
+                if (api == Api.Graph && (absolute.Contains("$search", StringComparison.Ordinal) || absolute.Contains("$count=true", StringComparison.Ordinal)))
+                    msg.Headers.Add("ConsistencyLevel", "eventual");
                 if (payload is not null) msg.Content = new StringContent(payload, Encoding.UTF8, "application/json");
                 resp = await _http.SendAsync(msg, ct);
                 text = await resp.Content.ReadAsStringAsync(ct);

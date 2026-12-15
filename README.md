@@ -7,6 +7,7 @@
 
 - **PIM roles**: see every directory (Entra ID) and Azure role you are eligible for, which ones are active and for how long, and activate or deactivate several at once.
 - **Temporary Access Passes**: track users, see whether each has a TAP and until when, and issue or delete TAPs in bulk.
+- **App consent**: track enterprise apps, see their tenant-wide admin consent, and grant or revoke delegated or application permissions for any API (for example Policy.Read.All on Microsoft Graph Command Line Tools, which the portal can't add).
 
 ![AccessDeck in demo mode showing eligible and active PIM roles](docs/assets/demo.png)
 
@@ -70,16 +71,17 @@ Every setting can also be an `ACCESSDECK_*` environment variable or a command-li
 - Microsoft Entra ID P2 or Entra ID Governance (for PIM), and roles assigned to you as **eligible**.
 - Tenant-wide admin consent for the Graph scopes (once per tenant, see [Tenant setup](docs/tenant-setup.md#3-grant-admin-consent-for-the-graph-scopes)).
 - For the TAP tab: an active **Authentication Administrator** role (or **Privileged Authentication Administrator** for admin users). Activate it on the PIM tab first.
+- For the App consent tab: an active **Cloud Application Administrator** or **Application Administrator** role (**Privileged Role Administrator** for Microsoft Graph application permissions) and the optional app-consent scopes (see [Tenant setup](docs/tenant-setup.md#4-app-consent-tab-optional)).
 - Optional: [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli). If you are already signed in with the same account, AccessDeck reuses that sign-in for Azure roles.
 
 ## Documentation
 
 | | |
 |---|---|
-| [Tenant setup](docs/tenant-setup.md) | PIM eligibility and role settings, admin consent, TAP policy, roles operators need |
+| [Tenant setup](docs/tenant-setup.md) | PIM eligibility and role settings, admin consent, app consent scopes, TAP policy, roles operators need |
 | [Configuration](docs/configuration.md) | Config file, environment variables, command-line options, precedence |
-| [Using the cockpit](docs/usage.md) | Keys, role states, actions, favourites, tracked users, updates |
-| [PowerShell scripts](docs/scripts.md) | Non-interactive activation and TAP scripts, for automation |
+| [Using the cockpit](docs/usage.md) | Keys, role states, actions, favourites, tracked users, app consent, updates |
+| [PowerShell scripts](docs/scripts.md) | Non-interactive activation, TAP and app consent scripts, for automation |
 | [Building and releasing](docs/building.md) | Build, test, publish, cut a release |
 
 ## Security

@@ -21,16 +21,27 @@
 .PARAMETER Scope
     Additional delegated Graph scopes to grant.
 
+.PARAMETER IncludeAppConsent
+    Also grants Application.Read.All, DelegatedPermissionGrant.ReadWrite.All and AppRoleAssignment.ReadWrite.All,
+    needed by Grant-AppConsent.ps1 and the cockpit's "App consent" tab. Opt-in because the Microsoft Graph Command
+    Line Tools client is shared by every Graph PowerShell user in the tenant; the scopes are still bounded by each
+    user's own directory role (Cloud Application Administrator, Application Administrator or Privileged Role
+    Administrator), since they are delegated, not application permissions.
+
 .EXAMPLE
     .\Grant-AccessDeckConsent.ps1
 
 .EXAMPLE
     .\Grant-AccessDeckConsent.ps1 -TenantId contoso.onmicrosoft.com -WhatIf
+
+.EXAMPLE
+    .\Grant-AccessDeckConsent.ps1 -IncludeAppConsent
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [string]$TenantId,
-    [string[]]$Scope = @()
+    [string[]]$Scope = @(),
+    [switch]$IncludeAppConsent
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,7 +55,11 @@ $Required = @(
     'RoleManagementPolicy.Read.Directory'
     'UserAuthenticationMethod.ReadWrite.All'
     'AuditLog.Read.All'   # TAP "Discover" (authentication methods registration report)
-) + $Scope
+) + @(if ($IncludeAppConsent) {
+    'Application.Read.All'
+    'DelegatedPermissionGrant.ReadWrite.All'
+    'AppRoleAssignment.ReadWrite.All'
+}) + $Scope
 
 if (-not $TenantId) {
     Import-Module (Join-Path $PSScriptRoot 'AccessDeck.Common.psm1')

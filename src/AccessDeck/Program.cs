@@ -2,6 +2,7 @@ using System.Text;
 using AccessDeck;
 using AccessDeck.Auth;
 using AccessDeck.Config;
+using AccessDeck.Consent;
 using AccessDeck.Demo;
 using AccessDeck.Http;
 using AccessDeck.Pim;
@@ -52,12 +53,14 @@ RestClient? rest = null;
 if (demo)
 {
     var tapDemo = new DemoTapBackend();
+    var consentDemo = new DemoConsentBackend();
     var state = AppState.Load("demo");
     if (state.TrackedTapUsers.Count == 0) state.TrackedTapUsers.AddRange(tapDemo.SeedUsers);
+    if (state.TrackedApps.Count == 0) state.TrackedApps.AddRange(consentDemo.SeedApps);
     state.Track(config.TapUsers);
     ctx = new CockpitContext
     {
-        Pim = new DemoPimBackend(), Tap = tapDemo, Config = config, State = state, StateKey = "demo",
+        Pim = new DemoPimBackend(), Tap = tapDemo, Consent = consentDemo, Config = config, State = state, StateKey = "demo",
         Identity = "demo.admin@contoso.com (Demo Admin)", Connections = "Graph ● ARM ● (simulated)", Demo = true,
         UpdatedFrom = updatedFrom,
     };
@@ -94,6 +97,7 @@ else
     {
         Pim = new PimService(rest, config, meId, azure),
         Tap = new TapService(rest),
+        Consent = new ConsentService(rest),
         Config = config,
         State = state,
         StateKey = stateKey,

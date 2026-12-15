@@ -1,5 +1,6 @@
 using System.Text;
 using AccessDeck.Config;
+using AccessDeck.Consent;
 using AccessDeck.Demo;
 using AccessDeck.Ui;
 using AccessDeck.Update;
@@ -25,6 +26,7 @@ public sealed class CockpitUiTests
             // (that used to refuse the action with "Busy").
             Pim = new DemoPimBackend { Latency = TimeSpan.FromMilliseconds(20), PolicyLatency = TimeSpan.FromMilliseconds(1500) },
             Tap = tap,
+            Consent = new DemoConsentBackend { Latency = TimeSpan.FromMilliseconds(20) },
             Config = new AppConfig { TenantId = "demo" },
             State = state,
             StateKey = "demo",
@@ -54,7 +56,8 @@ public sealed class CockpitUiTests
             ("after-activation", []),
             ("tap-tab", [Key.F9]),
             ("save-dialog", [Key.Esc]),
-            ("tap-tab-again", [Key.Tab]),
+            // Three tabs: Shift+Tab from TAP goes back to PIM, Tab goes forward again.
+            ("tap-tab-again", [Key.Tab.WithShift]),
             ("pim-via-tab", [Key.Tab]),
             ("tap-via-tab", [Key.Space, Key.Space]),
             ("tap-checked", [Key.End.WithCtrl, Key.CursorDown, Key.Enter]),
@@ -180,6 +183,7 @@ public sealed class CockpitUiTests
         {
             Pim = new DemoPimBackend { Latency = TimeSpan.FromMilliseconds(20) },
             Tap = new DemoTapBackend { Latency = TimeSpan.FromMilliseconds(20) },
+            Consent = new DemoConsentBackend { Latency = TimeSpan.FromMilliseconds(20) },
             Config = new AppConfig { TenantId = "demo" },
             State = new AppState(),
             StateKey = "demo",
@@ -216,6 +220,63 @@ public sealed class CockpitUiTests
         Assert.DoesNotContain("Update and restart", screens["help-after-ctrl-u"]);
         Assert.Equal(0, updater.Prepared);
         Assert.Null(window.Restart);
+    }
+
+    [Fact]
+    public void DemoCockpit_GrantsAndRevokesAppConsent()
+    {
+        Environment.SetEnvironmentVariable("ACCESSDECK_HOME", Directory.CreateTempSubdirectory("accessdeck-ui").FullName);
+        var consent = new DemoConsentBackend { Latency = TimeSpan.FromMilliseconds(20) };
+        var state = new AppState();
+        state.TrackedApps.AddRange(consent.SeedApps);
+        var ctx = new CockpitContext
+        {
+            Pim = new DemoPimBackend { Latency = TimeSpan.FromMilliseconds(20) },
+            Tap = new DemoTapBackend { Latency = TimeSpan.FromMilliseconds(20) },
+            Consent = consent,
+            Config = new AppConfig { TenantId = "demo", StartTab = StartTab.Consent },
+            State = state,
+            StateKey = "demo",
+            Identity = "demo.admin@contoso.com",
+            Connections = "Graph ● ARM ●",
+            Demo = true,
+        };
+        static Key[] Type(string text) => text.Select(c => (Key)c).ToArray();
+
+        using var app = Application.Create();
+        app.Init("ansi");
+        app.Driver!.SetScreenSize(160, 45);
+        using var window = new CockpitWindow(app, ctx);
+        // Rows: HR Sync (2 grants), Portal (none), Graph Command Line Tools (4 delegated grants: offline_access, openid, profile, User.Read).
+        var screens = Drive(app, window,
+        [
+            ("loaded", "6 admin-consented", [Key.End.WithCtrl, Key.F2]),
+            ("grant-dialog", "Policy.Read.All", [.. Type("policy"), Key.Enter]),
+            ("filtered", "1 delegated permission(s)", [Key.Space]),
+            ("marked", null, [Key.G.WithAlt]),
+            ("grant-confirm", "permissions to 1 app(s)", [Key.G.WithAlt]),
+            // Policy.Read.All sorts between openid and profile: row 5.
+            ("granted", "7 admin-consented", [Key.Home.WithCtrl, Key.CursorDown, Key.CursorDown, Key.CursorDown, Key.CursorDown, Key.CursorDown, Key.Space, Key.F3]),
+            ("revoke-confirm", "Revoke 1 permission(s)", [Key.R.WithAlt]),
+            ("revoked", "6 admin-consented", [Key.F4]),
+            ("add-dialog", "Add apps to track", [.. Type("reporting"), Key.Enter]),
+            ("add-results", "1 result(s)", [Key.D.WithAlt]),
+            ("added", "Tracked apps (4)", []),
+        ]);
+
+        File.WriteAllText(Path.Combine(Path.GetTempPath(), "accessdeck-ui-consent.txt"), string.Join("\n\n", screens.Select(s => $"== {s.Key}\n{s.Value}")));
+        var log = string.Join("\n", window.ActivityLog);
+        Assert.Contains("▸ App consent", screens["loaded"]);
+        Assert.Contains("(no admin consent)", screens["loaded"]);
+        Assert.Contains("Grant to: Microsoft Graph Command Line Tools", screens["grant-dialog"]);
+        Assert.Contains("Delegated: Policy.Read.All", screens["grant-confirm"]);
+        Assert.Contains("✔ Microsoft Graph Command Line Tools · Microsoft Graph · Policy.Read.All: Granted", log);
+        Assert.Contains("✔ Grant consent: 1 of 1 succeeded.", log);
+        Assert.Contains("Policy.Read.All", screens["revoke-confirm"]);
+        Assert.Contains("they lose these", screens["revoke-confirm"]);
+        Assert.Contains("✔ Revoke consent: 1 of 1 succeeded.", log);
+        Assert.Contains("Contoso Reporting", screens["added"]);
+        Assert.Contains(state.TrackedApps, a => a.DisplayName == "Contoso Reporting");
     }
 
     /// <summary>

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using AccessDeck.Config;
+using AccessDeck.Consent;
 using AccessDeck.Pim;
 using AccessDeck.Tap;
 using Terminal.Gui.App;
@@ -129,53 +130,183 @@ internal static class Dialogs
 
     /// <summary>Search the directory and pick one or more users to track.</summary>
     public static IReadOnlyList<TrackedUser> AddUsers(IApplication app, ITapBackend backend, Action<string> log)
+        => Pick(app, "Add users to track", "Name / UPN prefix, full UPN or object id. Enter = search, Space = mark, Tab to list.", "user", null,
+            (q, _, ct) => backend.SearchUsersAsync(q, ct), u => $"{u.DisplayName,-30} {u.UserPrincipalName}", log);
+
+    /// <summary>Search enterprise apps (service principals) and pick one or more to track.</summary>
+    public static IReadOnlyList<ServicePrincipal> AddApps(IApplication app, IConsentBackend backend, Action<string> log)
+        => Pick(app, "Add apps to track", "Display name words, app id or object id. Enter = search, Space = mark, Tab to list.", "app",
+            "Only apps registered in my _tenant", backend.SearchAsync, a => $"{a.DisplayName,-40} {a.AppId}", log);
+
+    /// <summary>
+    /// Search-and-mark dialog. With <paramref name="filterLabel"/>, a checkbox narrows the search and allows an empty query.
+    /// </summary>
+    private static IReadOnlyList<T> Pick<T>(IApplication app, string title, string hint, string noun, string? filterLabel,
+        Func<string, bool, CancellationToken, Task<IReadOnlyList<T>>> search, Func<T, string> format, Action<string> log)
     {
-        using var d = new Dialog { Title = "Add users to track", Width = Dim.Percent(80), Height = Dim.Percent(70) };
+        using var d = new Dialog { Title = title, Width = Dim.Percent(80), Height = Dim.Percent(70) };
         var y = 0;
         var query = Field(d, "Search:", "", ref y);
-        var hint = new Label { X = 1, Y = y, Width = Dim.Fill(1), Text = "Name / UPN prefix, full UPN or object id. Enter = search, Space = mark, Tab to list." };
+        CheckBox? filter = null;
+        if (filterLabel is not null) d.Add(filter = new CheckBox { X = LabelWidth + 1, Y = y++, Text = filterLabel });
+        var status = new Label { X = 1, Y = y, Width = Dim.Fill(1), Text = hint };
         var results = new ObservableCollection<string>();
-        List<TrackedUser> found = [];
+        List<T> found = [];
         var list = new ListView { X = 1, Y = y + 2, Width = Dim.Fill(1), Height = Dim.Fill(1), ShowMarks = true, MarkMultiple = true };
         list.SetSource(results);
-        d.Add(hint, list);
+        d.Add(status, list);
+        var seq = 0;
 
         void Search()
         {
             var q = query.Text.Trim();
-            if (q.Length == 0) return;
-            hint.Text = $"Searching '{q}'…";
+            var narrow = filter?.Value == CheckState.Checked;
+            if (q.Length == 0 && !narrow) return;
+            var mine = ++seq;
+            status.Text = q.Length == 0 ? "Searching…" : $"Searching '{q}'…";
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    var users = await backend.SearchUsersAsync(q, CancellationToken.None);
+                    var items = await search(q, narrow, CancellationToken.None);
                     app.Invoke(() =>
                     {
-                        found = users.ToList();
+                        if (mine != seq) return;
+                        found = items.ToList();
                         results.Clear();
-                        foreach (var u in found) results.Add($"{u.DisplayName,-30} {u.UserPrincipalName}");
-                        hint.Text = found.Count == 0 ? $"No users match '{q}'." : $"{found.Count} result(s). Space = mark, then Add.";
+                        foreach (var i in found) results.Add(format(i));
+                        status.Text = found.Count > 0 ? $"{found.Count} result(s). Space = mark, then Add."
+                            : q.Length == 0 ? $"No {noun}s found." : $"No {noun}s match '{q}'.";
                         if (found.Count > 0) { list.SelectedItem = 0; list.SetFocus(); }
                     });
                 }
                 catch (Exception ex)
                 {
-                    app.Invoke(() => hint.Text = $"Search failed: {ex.Message}");
-                    log($"User search failed: {ex.Message}");
+                    app.Invoke(() => { if (mine == seq) status.Text = $"Search failed: {ex.Message}"; });
+                    log($"{char.ToUpperInvariant(noun[0])}{noun[1..]} search failed: {ex.Message}");
                 }
             });
         }
 
         query.Accepting += (_, e) => { e.Handled = true; Search(); };
+        if (filter is not null) filter.ValueChanged += (_, _) => Search();
         d.AddButton(new Button { Title = "_Cancel" });
         d.AddButton(new Button { Title = "A_dd" });
         query.SetFocus();
         app.Run(d);
+        seq++; // late search results must not touch the closed dialog
         if (d.Result != 1 || found.Count == 0) return [];
         var marked = list.GetAllMarkedItems().Where(i => i >= 0 && i < found.Count).Select(i => found[i]).ToList();
         if (marked.Count == 0 && list.SelectedItem is int sel && sel >= 0 && sel < found.Count) marked.Add(found[sel]);
         return marked;
+    }
+
+    private const string GraphAppId = "00000003-0000-0000-c000-000000000000";
+
+    /// <summary>
+    /// Pick an API (Microsoft Graph by default) and the delegated scopes or application roles to grant to <paramref name="apps"/>.
+    /// <paramref name="rows"/> are the current grants, shown next to each permission. Null when cancelled.
+    /// </summary>
+    public static (ApiCatalog Api, List<ApiPermission> Permissions)? GrantPermissions(IApplication app, IConsentBackend backend,
+        IReadOnlyList<ServicePrincipal> apps, IReadOnlyList<ConsentRow> rows, Action<string> log)
+    {
+        var names = string.Join(", ", apps.Take(3).Select(a => a.DisplayName)) + (apps.Count > 3 ? $" and {apps.Count - 3} more" : "");
+        using var d = new Dialog { Title = "Grant admin consent", Width = Dim.Percent(85), Height = Dim.Percent(80) };
+        d.Add(new Label { X = 1, Y = 0, Width = Dim.Fill(1), Text = $"Grant to: {names}" });
+        var y = 2;
+        var fApi = Field(d, "API:", "Microsoft Graph", ref y);
+        var cApp = new CheckBox { X = LabelWidth + 1, Y = y++, Text = "_Application permissions (app-only) instead of delegated" };
+        var fFilter = Field(d, "Filter:", "", ref y);
+        var status = new Label { X = 1, Y = y + 1, Width = Dim.Fill(1), Text = "Loading Microsoft Graph…" };
+        var list = new ListView { X = 1, Y = y + 2, Width = Dim.Fill(1), Height = Dim.Fill(1), ShowMarks = true, MarkMultiple = true };
+        d.Add(cApp, status, list);
+
+        ApiCatalog? catalog = null;
+        List<ApiPermission> shown = [];
+        var chosen = new HashSet<ApiPermission>();
+        var seq = 0;
+
+        void SyncMarks()
+        {
+            for (var i = 0; i < shown.Count; i++)
+                if (list.Source is { } s && s.IsMarked(i)) chosen.Add(shown[i]);
+                else chosen.Remove(shown[i]);
+        }
+
+        string Granted(ApiPermission p)
+        {
+            var n = apps.Count(a => rows.Any(r => r.ClientId == a.Id && r.Api?.Id == catalog!.Api.Id && r.Kind == p.Kind &&
+                string.Equals(r.Permission, p.Value, StringComparison.OrdinalIgnoreCase)));
+            return n == 0 ? "" : n == apps.Count ? "✔ granted" : $"✔ {n} of {apps.Count}";
+        }
+
+        void Show()
+        {
+            if (catalog is null) return;
+            SyncMarks();
+            var kind = cApp.Value == CheckState.Checked ? PermissionKind.Application : PermissionKind.Delegated;
+            var f = fFilter.Text.Trim();
+            shown = catalog.Permissions
+                .Where(p => p.Kind == kind && (f.Length == 0 || p.Value.Contains(f, StringComparison.OrdinalIgnoreCase) ||
+                    p.Description.Contains(f, StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(p => p.Value, StringComparer.OrdinalIgnoreCase).ToList();
+            list.SetSource(new ObservableCollection<string>(shown.Select(p => $"{p.Value,-38} {Granted(p),-14} {p.Description}")));
+            for (var i = 0; i < shown.Count; i++)
+                if (chosen.Contains(shown[i])) list.Source?.SetMark(i, true);
+            list.SelectedItem = shown.Count > 0 ? 0 : null;
+            status.Text = $"{catalog.Api.DisplayName}: {shown.Count} {kind.ToString().ToLowerInvariant()} permission(s)" +
+                (chosen.Count > 0 ? $", {chosen.Count} marked" : "") + ". Space = mark, then Grant.";
+            list.SetNeedsDraw();
+        }
+
+        void Load(string query)
+        {
+            var mine = ++seq;
+            status.Text = $"Loading '{query}'…";
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var appId = query;
+                    if (!Guid.TryParse(query, out _))
+                    {
+                        var hits = await backend.SearchAsync(query, false, CancellationToken.None);
+                        appId = (hits.FirstOrDefault(h => string.Equals(h.DisplayName, query, StringComparison.OrdinalIgnoreCase)) ?? hits.FirstOrDefault()
+                            ?? throw new InvalidOperationException($"No enterprise app matches '{query}'.")).AppId;
+                    }
+                    var cat = await backend.GetCatalogAsync(appId, CancellationToken.None);
+                    app.Invoke(() =>
+                    {
+                        if (mine != seq) return;
+                        catalog = cat;
+                        shown = [];
+                        chosen.Clear();
+                        fApi.Text = cat.Api.DisplayName;
+                        Show();
+                    });
+                }
+                catch (Exception ex)
+                {
+                    app.Invoke(() => { if (mine == seq) status.Text = $"Could not load the API: {ex.Message}"; });
+                    log($"API lookup failed: {ex.Message}");
+                }
+            });
+        }
+
+        fApi.Accepting += (_, e) => { e.Handled = true; if (fApi.Text.Trim() is { Length: > 0 } q) Load(q); };
+        fFilter.TextChanged += (_, _) => Show();
+        fFilter.Accepting += (_, e) => { e.Handled = true; list.SetFocus(); };
+        cApp.ValueChanged += (_, _) => Show();
+        d.AddButton(new Button { Title = "_Cancel" });
+        d.AddButton(new Button { Title = "_Grant" });
+        Load(GraphAppId);
+        fFilter.SetFocus();
+        app.Run(d);
+        seq++; // late loads must not touch the closed dialog
+        if (d.Result != 1 || catalog is null) return null;
+        SyncMarks();
+        if (chosen.Count == 0 && list.SelectedItem is int sel && sel >= 0 && sel < shown.Count) chosen.Add(shown[sel]);
+        return chosen.Count == 0 ? null : (catalog, chosen.ToList());
     }
 
     public static void Results(IApplication app, string title, IEnumerable<ActionResult> results)
@@ -294,7 +425,7 @@ internal static class Dialogs
     {
         const string text = """
             Navigation
-              Tab / Shift+Tab   switch tab (also F8, Ctrl+PgUp/PgDn, or click the tab name); tabs never take focus
+              Tab / Shift+Tab   next / previous tab (also F8, Ctrl+PgDn/PgUp, or click the tab name); tabs never take focus
               ↑ / ↓             move through the rows; past the first/last row, move between tables and button bars
               ← / →             move between the buttons of a button bar (Enter / Space presses the button)
               Space / Enter     check / uncheck row     Ctrl+A               check / uncheck all rows
@@ -317,9 +448,20 @@ internal static class Dialogs
               F7  stop tracking checked users            F5  refresh
               F9  save the tracked users to "tap.users" in the config file (tracked on every start)
 
+            App consent tab                     (buttons: Grant, Revoke, Add apps, Untrack, Refresh)
+              One row per tenant-wide (admin) consented permission of each tracked enterprise app.
+              Type    Delegated = for signed-in users (cyan)   Application = app-only, no signed-in user (magenta)
+              F2  grant permissions of an API (Microsoft Graph by default) to checked apps
+              F3  revoke checked permissions
+              F4  add apps to track (search by name, app id or object id; optionally only apps of your tenant)
+              F6  clear all checks          F7  stop tracking checked apps          F5  refresh
+              Needs Cloud Application Administrator or Application Administrator (Privileged Role Administrator for
+              Microsoft Graph application permissions), and consent from Grant-AccessDeckConsent.ps1 -IncludeAppConsent.
+
             Issued TAP codes are only shown in the result dialog (with copy) and never logged.
-            Actions (activate, deactivate, issue / delete TAP, discover) run behind a "Please wait" dialog; the outcome is
-            shown in a results dialog and summarised in the activity log. Background refreshes never block actions.
+            Actions (activate, deactivate, issue / delete TAP, discover, grant / revoke consent) run behind a "Please wait"
+            dialog; the outcome is shown in a results dialog and summarised in the activity log. Background refreshes never
+            block actions.
             Times are local. Remaining times refresh every 30s, data every 5 minutes.
             """;
         ShowText(app, demo ? "Help (demo mode)" : "Help", text, null);

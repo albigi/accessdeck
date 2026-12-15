@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
+using AccessDeck.Auth;
 using AccessDeck.Config;
+using AccessDeck.Consent;
 using AccessDeck.Pim;
 using AccessDeck.Tap;
 using AccessDeck.Update;
@@ -16,6 +18,7 @@ public sealed class CockpitContext
 {
     public required IPimBackend Pim { get; init; }
     public required ITapBackend Tap { get; init; }
+    public required IConsentBackend Consent { get; init; }
     public required AppConfig Config { get; init; }
     public required AppState State { get; init; }
     public required string StateKey { get; init; }
@@ -30,7 +33,7 @@ public sealed class CockpitContext
     public TimeSpan UpdateCheckDelay { get; init; } = TimeSpan.FromSeconds(10);
 }
 
-/// <summary>Main cockpit: PIM roles tab (eligible + active tables), TAP tab, activity log and F-key actions.</summary>
+/// <summary>Main cockpit: PIM roles tab (eligible + active tables), TAP tab, App consent tab, activity log and F-key actions.</summary>
 public sealed class CockpitWindow : Window
 {
     private const int LogHeight = 7;
@@ -42,16 +45,19 @@ public sealed class CockpitWindow : Window
     private readonly Label _status;
     private readonly SpinnerView _spinner;
     /// <summary>Tab strip of non-focusable labels: tabs switch with Tab / F8 / a mouse click, never through focus navigation.</summary>
-    private readonly Label _pimTabLabel, _tapTabLabel;
+    private readonly Label _pimTabLabel, _tapTabLabel, _consentTabLabel;
     private readonly View _pimTab;
     private readonly View _tapTab;
-    private bool _onTap;
+    private readonly View _consentTab;
+    private StartTab _tab;
     private readonly FrameView _eligibleFrame;
     private readonly FrameView _activeFrame;
     private readonly FrameView _tapFrame;
+    private readonly FrameView _consentFrame;
     private readonly TableView _eligibleTable;
     private readonly TableView _activeTable;
     private readonly TableView _tapTable;
+    private readonly TableView _consentTable;
     private readonly ListView _logView;
     private readonly ObservableCollection<string> _log = [];
     private readonly Shortcut _f2, _f3, _f4, _f6, _f7, _f9;
@@ -59,12 +65,15 @@ public sealed class CockpitWindow : Window
     private readonly Shortcut _update;
     private readonly StatusBar _statusBar;
     /// <summary>Arrow-key focus chain per tab: a table, then its button bar, and so on (the activity log follows the last stop).</summary>
-    private readonly View[][] _pimStops, _tapStops;
+    private readonly View[][] _pimStops, _tapStops, _consentStops;
 
     private List<EligibleRole> _eligible = [];
     private List<ActiveRole> _active = [];
     private List<TapUserRow> _tapRows = [];
-    private DateTimeOffset? _pimRefreshed, _tapRefreshed;
+    private List<ConsentRow> _consentRows = [];
+    private DateTimeOffset? _pimRefreshed, _tapRefreshed, _consentRefreshed;
+    /// <summary>App consent loads on first visit to its tab, so users who never open it are never asked for its scopes.</summary>
+    private bool _consentLoaded;
     /// <summary>Background refreshes in flight (spinner only; they never block actions).</summary>
     private int _refreshing;
     /// <summary>A user action (activate, issue TAP, …) is running behind the modal progress dialog.</summary>
@@ -99,17 +108,24 @@ public sealed class CockpitWindow : Window
         _eligibleTable = CreateTable();
         _activeTable = CreateTable();
         _tapTable = CreateTable();
+        _consentTable = CreateTable();
 
         // Each frame: a table above a one-line button bar.
         _eligibleTable.Height = Dim.Fill(1);
         _activeTable.Height = Dim.Fill(1);
         _tapTable.Height = Dim.Fill(1);
+        _consentTable.Height = Dim.Fill(1);
         Button[] eligibleBar = [Btn("Activate", ActivatePim), Btn("★ Favorites", CheckFavorites), Btn("Clear checks", ClearPimChecks), Btn("Refresh", () => RefreshPim())];
         Button[] activeBar = [Btn("Deactivate", DeactivatePim), Btn("Refresh", () => RefreshPim())];
         Button[] tapBar =
         [
             Btn("Issue TAP", IssueTap), Btn("Delete TAP", DeleteTap), Btn("Add users…", AddUsers), Btn("Discover", DiscoverUsers),
             Btn("Untrack", RemoveUsers), Btn("Save to config…", SaveUsersToConfig), Btn("Refresh", () => RefreshTap()),
+        ];
+        Button[] consentBar =
+        [
+            Btn("Grant…", GrantConsent), Btn("Revoke", RevokeConsent), Btn("Add apps…", AddApps), Btn("Untrack", UntrackApps),
+            Btn("Refresh", () => RefreshConsent()),
         ];
 
         _eligibleFrame = new FrameView { Title = "Eligible roles", X = 0, Y = 0, Width = Dim.Fill(), Height = Dim.Percent(58) };
@@ -123,48 +139,56 @@ public sealed class CockpitWindow : Window
         _tapFrame.Add(_tapTable, ButtonBar(tapBar));
         _tapTab = new View { X = 0, Y = 0, Width = Dim.Fill(), Height = Dim.Fill(), CanFocus = true, Visible = false };
         _tapTab.Add(_tapFrame);
+        _consentFrame = new FrameView { Title = "Tracked apps", X = 0, Y = 0, Width = Dim.Fill(), Height = Dim.Fill() };
+        _consentFrame.Add(_consentTable, ButtonBar(consentBar));
+        _consentTab = new View { X = 0, Y = 0, Width = Dim.Fill(), Height = Dim.Fill(), CanFocus = true, Visible = false };
+        _consentTab.Add(_consentFrame);
         _pimStops = [[_eligibleTable], eligibleBar, [_activeTable], activeBar];
         _tapStops = [[_tapTable], tapBar];
+        _consentStops = [[_consentTable], consentBar];
 
-        _pimTabLabel = TabLabel(" PIM roles ", tap: false, X: 1);
-        _tapTabLabel = TabLabel(" Temporary Access Pass ", tap: true, X: Pos.Right(_pimTabLabel) + 1);
-        var tabHint = new Label { X = Pos.Right(_tapTabLabel) + 2, Y = 1, CanFocus = false, Text = "Tab ⇄ switch tab" };
+        _pimTabLabel = TabLabel(StartTab.Pim, X: 1);
+        _tapTabLabel = TabLabel(StartTab.Tap, X: Pos.Right(_pimTabLabel) + 1);
+        _consentTabLabel = TabLabel(StartTab.Consent, X: Pos.Right(_tapTabLabel) + 1);
+        var tabHint = new Label { X = Pos.Right(_consentTabLabel) + 2, Y = 1, CanFocus = false, Text = "Tab ⇄ switch tab" };
         tabHint.SetScheme(Colored(new Color(ColorName16.DarkGray)));
         var content = new View { X = 0, Y = 2, Width = Dim.Fill(), Height = Dim.Fill(LogHeight + 1), CanFocus = true };
-        content.Add(_pimTab, _tapTab);
+        content.Add(_pimTab, _tapTab, _consentTab);
 
         var logFrame = new FrameView { Title = "Activity", X = 0, Y = Pos.AnchorEnd(LogHeight + 1), Width = Dim.Fill(), Height = LogHeight };
         _logView = new ListView { Width = Dim.Fill(), Height = Dim.Fill(), CanFocus = true };
         _logView.SetSource(_log);
         logFrame.Add(_logView);
 
-        _f2 = Shortcut(Key.F2, "Activate", () => Dispatch(ActivatePim, IssueTap));
-        _f3 = Shortcut(Key.F3, "Deactivate", () => Dispatch(DeactivatePim, DeleteTap));
-        _f4 = Shortcut(Key.F4, "Favorites", () => Dispatch(CheckFavorites, AddUsers));
-        _f6 = Shortcut(Key.F6, "Clear", () => Dispatch(ClearPimChecks, DiscoverUsers));
-        _f7 = Shortcut(Key.F7, "Untrack", () => Dispatch(() => { }, RemoveUsers));
-        _f9 = Shortcut(Key.F9, "Save", () => Dispatch(() => { }, SaveUsersToConfig));
+        _f2 = Shortcut(Key.F2, "Activate", () => Dispatch(ActivatePim, IssueTap, GrantConsent));
+        _f3 = Shortcut(Key.F3, "Deactivate", () => Dispatch(DeactivatePim, DeleteTap, RevokeConsent));
+        _f4 = Shortcut(Key.F4, "Favorites", () => Dispatch(CheckFavorites, AddUsers, AddApps));
+        _f6 = Shortcut(Key.F6, "Clear", () => Dispatch(ClearPimChecks, DiscoverUsers, ClearConsentChecks));
+        _f7 = Shortcut(Key.F7, "Untrack", () => Dispatch(() => { }, RemoveUsers, UntrackApps));
+        _f9 = Shortcut(Key.F9, "Save", () => Dispatch(() => { }, SaveUsersToConfig, () => { }));
         _update = Shortcut(Key.U.WithCtrl, "Update", UpdateNow);
         _statusBar = new StatusBar(
         [
-            // Global keys first, then tab-specific actions; F7/F9 are last because they are hidden on the PIM tab (hidden
+            // Global keys first, then tab-specific actions; F7/F9 are last because they are hidden on some tabs (hidden
             // items keep their space). The update offer is inserted first only once there is one (ApplyUpdateCheck).
             Shortcut(Key.F1, "Help", () => Dialogs.Help(_app, _ctx.Demo)),
             Shortcut(Key.Q.WithCtrl, "Quit", () => _app.RequestStop()),
-            Shortcut(Key.F5, "Refresh", () => Dispatch(() => RefreshPim(), () => RefreshTap())),
+            Shortcut(Key.F5, "Refresh", () => Dispatch(() => RefreshPim(), () => RefreshTap(), () => RefreshConsent())),
             _f2, _f3, _f4, _f6, _f7, _f9,
         ]);
 
-        Add(_header, _spinner, _status, _pimTabLabel, _tapTabLabel, tabHint, content, logFrame, _statusBar);
+        Add(_header, _spinner, _status, _pimTabLabel, _tapTabLabel, _consentTabLabel, tabHint, content, logFrame, _statusBar);
 
         KeyDown += (_, key) =>
         {
-            if (key == Key.PageDown.WithCtrl || key == Key.PageUp.WithCtrl) { SwitchTab(); key.Handled = true; }
+            if (key == Key.PageDown.WithCtrl) { SwitchTab(1); key.Handled = true; }
+            else if (key == Key.PageUp.WithCtrl) { SwitchTab(-1); key.Handled = true; }
         };
         // Tab would otherwise cycle focus through every view; in the cockpit it switches tabs and arrows move within a tab.
         _app.Keyboard.KeyDown += OnAppKeyDown;
         WireNavigation(_pimStops);
         WireNavigation(_tapStops);
+        WireNavigation(_consentStops);
         _logView.KeyDown += (_, key) =>
         {
             if (key == Key.CursorUp && _logView.SelectedItem is not > 0) { CurrentStops[^1][0].SetFocus(); key.Handled = true; }
@@ -172,10 +196,11 @@ public sealed class CockpitWindow : Window
 
         // Focus is shown with text colour/style only; no inverted backgrounds for the focused section, button or row.
         SetScheme(Flat(GetScheme()));
-        foreach (var table in new[] { _eligibleTable, _activeTable, _tapTable }) table.SetScheme(Flat(GetScheme(), focusStyle: RowCursorStyle));
+        foreach (var table in new[] { _eligibleTable, _activeTable, _tapTable, _consentTable }) table.SetScheme(Flat(GetScheme(), focusStyle: RowCursorStyle));
         ConfigureEligibleTable();
         ConfigureActiveTable();
         ConfigureTapTable();
+        ConfigureConsentTable();
         UpdateHeader();
         UpdateTabStrip();
         UpdateShortcuts();
@@ -191,6 +216,7 @@ public sealed class CockpitWindow : Window
             var idle = _refreshing == 0 && !_acting;
             if (idle && _pimRefreshed is { } p && now - p > AutoRefresh) RefreshPim(quiet: true);
             else if (idle && _tapRefreshed is { } t && now - t > AutoRefresh) RefreshTap(quiet: true);
+            else if (idle && _consentRefreshed is { } c && now - c > AutoRefresh) RefreshConsent(quiet: true);
             CheckForUpdate();
             return true;
         });
@@ -210,42 +236,47 @@ public sealed class CockpitWindow : Window
         // Start on the configured tab's first table (the default focus would otherwise land on the last focusable view).
         Later(TimeSpan.Zero, () =>
         {
-            if (ctx.Config.StartTab == StartTab.Tap) ShowTab(true);
-            else _eligibleTable.SetFocus();
+            if (ctx.Config.StartTab == StartTab.Pim) _eligibleTable.SetFocus();
+            else ShowTab(ctx.Config.StartTab);
         });
         RefreshPim();
         RefreshTap();
     }
 
-    private bool OnTapTab => _onTap;
+    private void Dispatch(Action pim, Action tap, Action consent)
+        => (_tab switch { StartTab.Tap => tap, StartTab.Consent => consent, _ => pim })();
 
-    private void Dispatch(Action pim, Action tap)
+    private void SwitchTab(int step) => ShowTab((StartTab)(((int)_tab + step + 3) % 3));
+
+    private void ShowTab(StartTab tab)
     {
-        if (OnTapTab) tap(); else pim();
-    }
-
-    private void SwitchTab() => ShowTab(!_onTap);
-
-    private void ShowTab(bool tap)
-    {
-        if (tap == _onTap) return;
-        _onTap = tap;
+        if (tab == _tab) return;
+        _tab = tab;
         // Hidden views cannot take focus, so arrow/focus navigation stays inside the visible tab.
-        _pimTab.Visible = !tap;
-        _tapTab.Visible = tap;
-        (tap ? _tapTable : _eligibleTable).SetFocus();
+        _pimTab.Visible = tab == StartTab.Pim;
+        _tapTab.Visible = tab == StartTab.Tap;
+        _consentTab.Visible = tab == StartTab.Consent;
+        CurrentStops[0][0].SetFocus();
         UpdateTabStrip();
         UpdateShortcuts();
         UpdateHeader();
+        if (tab == StartTab.Consent && !_consentLoaded) RefreshConsent();
     }
 
-    private Label TabLabel(string text, bool tap, Pos X)
+    private static string TabText(StartTab tab) => tab switch
     {
-        var label = new Label { X = X, Y = 1, CanFocus = false, Text = text };
+        StartTab.Tap => "Temporary Access Pass",
+        StartTab.Consent => "App consent",
+        _ => "PIM roles",
+    };
+
+    private Label TabLabel(StartTab tab, Pos X)
+    {
+        var label = new Label { X = X, Y = 1, CanFocus = false, Text = $" {TabText(tab)} " };
         label.MouseEvent += (_, mouse) =>
         {
             if (!mouse.Flags.HasFlag(MouseFlags.LeftButtonClicked) && !mouse.Flags.HasFlag(MouseFlags.LeftButtonPressed)) return;
-            ShowTab(tap);
+            ShowTab(tab);
             mouse.Handled = true;
         };
         return label;
@@ -256,10 +287,11 @@ public sealed class CockpitWindow : Window
         var b = GetScheme();
         var active = new Attribute(new Color(ColorName16.BrightCyan), b.Normal.Background, TextStyle.Bold | TextStyle.Underline);
         var inactive = new Attribute(new Color(ColorName16.Gray), b.Normal.Background);
-        _pimTabLabel.SetScheme(b with { Normal = _onTap ? inactive : active });
-        _tapTabLabel.SetScheme(b with { Normal = _onTap ? active : inactive });
-        _pimTabLabel.Text = _onTap ? " PIM roles " : "▸ PIM roles ";
-        _tapTabLabel.Text = _onTap ? "▸ Temporary Access Pass " : " Temporary Access Pass ";
+        foreach (var (label, tab) in new[] { (_pimTabLabel, StartTab.Pim), (_tapTabLabel, StartTab.Tap), (_consentTabLabel, StartTab.Consent) })
+        {
+            label.SetScheme(b with { Normal = tab == _tab ? active : inactive });
+            label.Text = tab == _tab ? $"▸ {TabText(tab)} " : $" {TabText(tab)} ";
+        }
     }
 
     /// <summary>The window scheme with a different foreground colour (for labels created before first draw).</summary>
@@ -316,25 +348,25 @@ public sealed class CockpitWindow : Window
 
     private void UpdateShortcuts()
     {
-        var tap = OnTapTab;
-        _f2.Title = tap ? "Issue" : "Activate";
-        _f3.Title = tap ? "Delete" : "Deactivate";
-        _f4.Title = tap ? "Add" : "Favorites";
-        _f6.Title = tap ? "Discover" : "Clear";
-        _f7.Visible = tap;
-        _f9.Visible = tap;
+        _f2.Title = _tab switch { StartTab.Tap => "Issue", StartTab.Consent => "Grant", _ => "Activate" };
+        _f3.Title = _tab switch { StartTab.Tap => "Delete", StartTab.Consent => "Revoke", _ => "Deactivate" };
+        _f4.Title = _tab switch { StartTab.Tap => "Add", StartTab.Consent => "Add apps", _ => "Favorites" };
+        _f6.Title = _tab == StartTab.Tap ? "Discover" : "Clear";
+        _f7.Visible = _tab != StartTab.Pim;
+        _f9.Visible = _tab == StartTab.Tap;
         SetNeedsLayout();
     }
 
     #region Navigation
 
-    private View[][] CurrentStops => OnTapTab ? _tapStops : _pimStops;
+    private View[][] CurrentStops => _tab switch { StartTab.Tap => _tapStops, StartTab.Consent => _consentStops, _ => _pimStops };
 
     private void OnAppKeyDown(object? sender, Key key)
     {
         // Only while the cockpit itself is on top; dialogs keep normal Tab focus navigation.
         if (_closed || !ReferenceEquals(_app.TopRunnable, this)) return;
-        if (key == Key.Tab || key == Key.Tab.WithShift || key == Key.F8) { SwitchTab(); key.Handled = true; }
+        if (key == Key.Tab || key == Key.F8) { SwitchTab(1); key.Handled = true; }
+        else if (key == Key.Tab.WithShift) { SwitchTab(-1); key.Handled = true; }
     }
 
     private static Button Btn(string title, Action action)
@@ -407,7 +439,8 @@ public sealed class CockpitWindow : Window
 
     private void UpdateHeader()
     {
-        var refreshed = (OnTapTab ? _tapRefreshed : _pimRefreshed) is { } r ? $" │ refreshed {r:HH:mm:ss}" : "";
+        var refreshed = (_tab switch { StartTab.Tap => _tapRefreshed, StartTab.Consent => _consentRefreshed, _ => _pimRefreshed }) is { } r
+            ? $" │ refreshed {r:HH:mm:ss}" : "";
         _header.Text = $" {_ctx.Identity} │ {_ctx.Connections}{refreshed}";
     }
 
@@ -603,6 +636,40 @@ public sealed class CockpitWindow : Window
         _tapTable.Update();
     }
 
+    private const int ConsentTypeColumn = 3;
+
+    private void ConfigureConsentTable()
+    {
+        WireChecks(_consentTable, () => _consentRows, r => r.Selected, (r, v) => r.Selected = v, UpdateFrameTitles);
+        _consentTable.Style.RowColorGetter = args =>
+        {
+            if (args.RowIndex < 0 || args.RowIndex >= _consentRows.Count) return null!;
+            var r = _consentRows[args.RowIndex];
+            if (r.Selected) return Tint(_consentTable, PendingColor);
+            if (r.Error is not null) return Tint(_consentTable, new Color(ColorName16.Red));
+            if (r.Permission is null) return Tint(_consentTable, new Color(ColorName16.Gray));
+            return null!;
+        };
+        // Application permissions act without a signed-in user, so they get the stronger (directory role) colour.
+        ColorColumn(_consentTable, ConsentTypeColumn, row => row < _consentRows.Count && _consentRows[row].Permission is not null
+            ? _consentRows[row].Kind == PermissionKind.Application ? DirectoryColor : AzureColor
+            : null);
+        SetConsentSource();
+    }
+
+    private void SetConsentSource()
+    {
+        _consentTable.Table = new EnumerableTableSource<ConsentRow>(_consentRows, new Dictionary<string, Func<ConsentRow, object>>
+        {
+            [" "] = r => Check(r.Selected),
+            ["App"] = r => r.App.DisplayName,
+            ["API"] = r => r.Api?.DisplayName ?? "",
+            ["Type"] = r => r.Permission is null ? "" : r.Kind.ToString(),
+            ["Permission"] = r => r.Permission ?? r.Error ?? "(no admin consent)",
+        });
+        _consentTable.Update();
+    }
+
     private void UpdateFrameTitles()
     {
         static string Checked(int selected) => selected > 0 ? $" · {selected} checked" : "";
@@ -614,6 +681,8 @@ public sealed class CockpitWindow : Window
         _activeFrame.Title = $"Active roles ({_active.Count}: {Kinds(_active)}) · {_active.Count(r => r.IsActivated)} PIM activation(s), {_active.Count(r => !r.IsActivated)} permanent" +
             Checked(_active.Count(r => r.Selected));
         _tapFrame.Title = $"Tracked users ({_tapRows.Count})" + Checked(_tapRows.Count(r => r.Selected));
+        _consentFrame.Title = $"Tracked apps ({_consentRows.DistinctBy(r => r.App.AppId).Count()}) · {_consentRows.Count(r => r.Permission is not null)} admin-consented permission(s)" +
+            Checked(_consentRows.Count(r => r.Selected));
     }
 
     /// <summary>Checked rows, or the current row when nothing is checked and the table (or its button bar) has focus.</summary>
@@ -1081,7 +1150,121 @@ public sealed class CockpitWindow : Window
     private void SaveState()
     {
         try { _ctx.State.Save(_ctx.StateKey); }
-        catch (Exception ex) { Log($"⚠ Could not save tracked users: {ex.Message}"); }
+        catch (Exception ex) { Log($"⚠ Could not save tracked users and apps: {ex.Message}"); }
+    }
+
+    #endregion
+
+    #region App consent actions
+
+    private void RefreshConsent(bool quiet = false)
+    {
+        _consentLoaded = true;
+        var apps = _ctx.State.TrackedApps.ToList();
+        RunBackground("Loading consent…", async ct =>
+        {
+            var rows = await _ctx.Consent.LoadAsync(apps, ct);
+            Ui(() =>
+            {
+                static string Key(ConsentRow r) => $"{r.App.AppId}|{r.Api?.Id}|{r.Kind}|{r.Permission}";
+                var checkedKeys = _consentRows.Where(r => r.Selected).Select(Key).ToHashSet();
+                foreach (var r in rows) r.Selected = checkedKeys.Contains(Key(r));
+                // Stable sort: rows of one app keep the backend's API / type / permission order.
+                _consentRows = rows.OrderBy(r => r.App.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+                _consentRefreshed = DateTimeOffset.Now;
+                SetConsentSource();
+                UpdateFrameTitles();
+                UpdateHeader();
+                if (!quiet)
+                    Log($"App consent: {apps.Count} tracked app(s), {rows.Count(r => r.Permission is not null)} admin-consented permission(s)." +
+                        (apps.Count == 0 ? " Use Add apps (F4)." : ""));
+                var errors = rows.Where(r => r.Error is not null).ToList();
+                if (errors.Count > 0) Log($"⚠ Consent unavailable for {errors.Count} app(s): {errors[0].Error}");
+            });
+        });
+    }
+
+    private void GrantConsent()
+    {
+        var rows = Targets(_consentTable, _consentRows, r => r.Selected);
+        var apps = rows.Where(r => r.ClientId is not null).DistinctBy(r => r.ClientId)
+            .Select(r => new ServicePrincipal(r.ClientId!, r.App.AppId, r.App.DisplayName)).ToList();
+        if (apps.Count == 0) { Log("Check one or more apps (Space), or add one with Add apps (F4), then F2."); return; }
+        if (Dialogs.GrantPermissions(_app, _ctx.Consent, apps, _consentRows, Log) is not { } picked) return;
+        var (api, permissions) = picked;
+
+        var lines = apps.Take(8).Select(a => $"• {a.DisplayName}").ToList();
+        if (apps.Count > 8) lines.Add($"… and {apps.Count - 8} more");
+        foreach (var kind in new[] { PermissionKind.Delegated, PermissionKind.Application })
+        {
+            var values = permissions.Where(p => p.Kind == kind).Select(p => p.Value).ToList();
+            if (values.Count > 0) lines.Add($"\n{kind}: {string.Join(", ", values)}");
+        }
+        lines.Add(permissions.Any(p => p.Kind == PermissionKind.Application)
+            ? "\nApplication permissions let the app act without a signed-in user. Microsoft Graph ones need Privileged Role Administrator."
+            : "\nDelegated permissions are consented for all users of the app.");
+        if (!Dialogs.Confirm(_app, "Grant admin consent", $"Grant {api.Api.DisplayName} permissions to {apps.Count} app(s)?\n\n{string.Join("\n", lines)}", "_Grant")) return;
+
+        var results = RunAction($"Granting {permissions.Count} permission(s)…", ct => _ctx.Consent.GrantAsync(apps, api, permissions, ct));
+        if (results is null) return;
+        LogResults("Grant consent", results);
+        if (results.Any(r => !r.Success)) Dialogs.Results(_app, "Grant results", results);
+        ClearConsentChecks();
+        RefreshConsent(quiet: true);
+    }
+
+    private void RevokeConsent()
+    {
+        var rows = Targets(_consentTable, _consentRows, r => r.Selected).Where(r => r.Permission is not null).ToList();
+        if (rows.Count == 0) { Log("Check the permissions to revoke (Space), then F3."); return; }
+        var names = string.Join("\n", rows.Take(10).Select(r => $"• {r.App.DisplayName} · {r.Api?.DisplayName} · {r.Permission} ({r.Kind})"));
+        if (rows.Count > 10) names += $"\n… and {rows.Count - 10} more";
+        // AccessDeck signs in with this app, so revoking its delegated scopes can lock this tab (and Graph PowerShell) out.
+        var self = rows.Any(r => r.App.AppId == TokenProvider.GraphClientId && r.Kind == PermissionKind.Delegated)
+            ? "\n\nAccessDeck and Microsoft Graph PowerShell sign in with Microsoft Graph Command Line Tools: they lose these permissions for every user."
+            : "";
+        if (!Dialogs.Confirm(_app, "Revoke admin consent", $"Revoke {rows.Count} permission(s)?\n\n{names}{self}", "_Revoke")) return;
+
+        var results = RunAction($"Revoking {rows.Count} permission(s)…", ct => _ctx.Consent.RevokeAsync(rows, ct));
+        if (results is null) return;
+        LogResults("Revoke consent", results);
+        if (results.Any(r => !r.Success)) Dialogs.Results(_app, "Revoke results", results);
+        ClearConsentChecks();
+        RefreshConsent(quiet: true);
+    }
+
+    private void AddApps()
+    {
+        var picked = Dialogs.AddApps(_app, _ctx.Consent, Log);
+        var tracked = _ctx.State.TrackedApps;
+        var added = picked.DistinctBy(p => p.AppId)
+            .Where(p => !tracked.Any(t => string.Equals(t.AppId, p.AppId, StringComparison.OrdinalIgnoreCase)))
+            .Select(p => new TrackedApp(p.AppId, p.DisplayName)).ToList();
+        if (added.Count == 0) { if (picked.Count > 0) Log("Those apps are already tracked."); return; }
+        tracked.AddRange(added);
+        SaveState();
+        Log($"Now tracking {string.Join(", ", added.Take(5).Select(a => a.DisplayName))}{(added.Count > 5 ? $" and {added.Count - 5} more" : "")}.");
+        RefreshConsent(quiet: true);
+    }
+
+    private void UntrackApps()
+    {
+        var ids = Targets(_consentTable, _consentRows, r => r.Selected).Select(r => r.App.AppId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (ids.Count == 0) { Log("Check apps to stop tracking, then Untrack (F7)."); return; }
+        if (!Dialogs.Confirm(_app, "Stop tracking", $"Stop tracking {ids.Count} app(s)? Their permissions are not changed.", "_Untrack")) return;
+        _ctx.State.TrackedApps.RemoveAll(a => ids.Contains(a.AppId));
+        SaveState();
+        _consentRows = _consentRows.Where(r => !ids.Contains(r.App.AppId)).ToList();
+        SetConsentSource();
+        UpdateFrameTitles();
+        Log($"Stopped tracking {ids.Count} app(s).");
+    }
+
+    private void ClearConsentChecks()
+    {
+        foreach (var r in _consentRows) r.Selected = false;
+        _consentTable.SetNeedsDraw();
+        UpdateFrameTitles();
     }
 
     #endregion
