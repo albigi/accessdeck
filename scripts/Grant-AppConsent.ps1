@@ -179,8 +179,13 @@ if ($AppRole) {
             if (-not $role) { throw "Unknown application permission '$name' for API '$($api.displayName)'." }
             $role
         })
-    $assigned = @((Invoke-Graph GET "/v1.0/servicePrincipals/$($client.id)/appRoleAssignments").value |
-            Where-Object { $_.resourceId -eq $api.id })
+    $assigned = @()
+    $uri = "/v1.0/servicePrincipals/$($client.id)/appRoleAssignments"
+    while ($uri) {
+        $page = Invoke-Graph GET $uri
+        $assigned += @($page.value | Where-Object { $_.resourceId -eq $api.id })
+        $uri = $page.'@odata.nextLink'
+    }
 
     foreach ($role in $roles) {
         $assignment = $assigned | Where-Object { $_.appRoleId -eq $role.id } | Select-Object -First 1
