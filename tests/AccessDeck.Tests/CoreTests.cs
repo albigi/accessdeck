@@ -384,17 +384,20 @@ public sealed class CoreTests
     [Fact]
     public async Task ConsentService_LoadListsAdminConsentOnlyAndResolvesAppRoles()
     {
-        var handler = new FakeHandler(req => req.RequestUri!.AbsolutePath switch
+        var queries = new List<string>();
+        var handler = new FakeHandler(req =>
         {
-            var p when p.Contains("appId='app-1'") => Json(HttpStatusCode.OK, """{"id":"client-1","appId":"app-1","displayName":"CLI"}"""),
-            var p when p.Contains("appId=") => Json(HttpStatusCode.NotFound, """{"error":{"code":"Request_ResourceNotFound","message":"gone"}}"""),
-            "/v1.0/oauth2PermissionGrants" => Json(HttpStatusCode.OK, """
-                {"value":[{"id":"g-1","consentType":"AllPrincipals","resourceId":"graph-sp","scope":"User.Read openid"},
-                          {"id":"g-2","consentType":"Principal","resourceId":"graph-sp","scope":"Mail.Read"}]}
-                """),
-            "/v1.0/servicePrincipals/client-1/appRoleAssignments" => Json(HttpStatusCode.OK, """{"value":[{"id":"a-1","resourceId":"graph-sp","appRoleId":"r-1"}]}"""),
-            "/v1.0/servicePrincipals/graph-sp" => Json(HttpStatusCode.OK, GraphCatalog),
-            _ => Json(HttpStatusCode.NotFound, "{}"),
+            queries.Add(Uri.UnescapeDataString(req.RequestUri!.PathAndQuery));
+            return req.RequestUri.AbsolutePath switch
+            {
+                var p when p.Contains("appId='app-1'") => Json(HttpStatusCode.OK, """{"id":"client-1","appId":"app-1","displayName":"CLI"}"""),
+                var p when p.Contains("appId=") => Json(HttpStatusCode.NotFound, """{"error":{"code":"Request_ResourceNotFound","message":"gone"}}"""),
+                "/v1.0/oauth2PermissionGrants" => Json(HttpStatusCode.OK,
+                    """{"value":[{"id":"g-1","consentType":"AllPrincipals","resourceId":"graph-sp","scope":"User.Read openid"}]}"""),
+                "/v1.0/servicePrincipals/client-1/appRoleAssignments" => Json(HttpStatusCode.OK, """{"value":[{"id":"a-1","resourceId":"graph-sp","appRoleId":"r-1"}]}"""),
+                "/v1.0/servicePrincipals/graph-sp" => Json(HttpStatusCode.OK, GraphCatalog),
+                _ => Json(HttpStatusCode.NotFound, "{}"),
+            };
         });
         var consent = new ConsentService(new RestClient(new FakeTokens(), new HttpClient(handler)));
 
@@ -405,6 +408,7 @@ public sealed class CoreTests
             rows.Where(r => r.Error is null).Select(r => $"{r.App.DisplayName}|{r.Kind}|{r.Permission}|{r.GrantId}"));
         Assert.All(rows.Where(r => r.Error is null), r => Assert.Equal(("client-1", "Microsoft Graph"), (r.ClientId, r.Api?.DisplayName)));
         Assert.Contains("No enterprise app", Assert.Single(rows, r => r.App.AppId == "app-2").Error);
+        Assert.Contains("/v1.0/oauth2PermissionGrants?$filter=clientId eq 'client-1' and consentType eq 'AllPrincipals'", queries);
     }
 
     [Fact]
@@ -413,13 +417,11 @@ public sealed class CoreTests
         var calls = new List<string>();
         var handler = new FakeHandler(req =>
         {
-            calls.Add($"{req.Method} {req.RequestUri!.AbsolutePath} {req.Content?.ReadAsStringAsync().Result}".TrimEnd());
+            calls.Add($"{req.Method} {Uri.UnescapeDataString(req.RequestUri!.PathAndQuery)} {req.Content?.ReadAsStringAsync().Result}".TrimEnd());
             return (req.Method.Method, req.RequestUri.AbsolutePath) switch
             {
-                ("GET", "/v1.0/oauth2PermissionGrants") => Json(HttpStatusCode.OK, """
-                    {"value":[{"id":"g-0","consentType":"Principal","resourceId":"graph-sp","scope":"Mail.Read"},
-                              {"id":"g-1","consentType":"AllPrincipals","resourceId":"graph-sp","scope":"openid User.Read"}]}
-                    """),
+                ("GET", "/v1.0/oauth2PermissionGrants") => Json(HttpStatusCode.OK,
+                    """{"value":[{"id":"g-1","consentType":"AllPrincipals","resourceId":"graph-sp","scope":"openid User.Read"}]}"""),
                 ("GET", _) => Json(HttpStatusCode.OK, """{"value":[{"id":"a-1","resourceId":"graph-sp","appRoleId":"r-1"}]}"""),
                 ("PATCH", _) => new HttpResponseMessage(HttpStatusCode.NoContent),
                 _ => Json(HttpStatusCode.Created, "{}"),
@@ -436,6 +438,7 @@ public sealed class CoreTests
         var results = await consent.GrantAsync([new ServicePrincipal("client-1", "app-1", "CLI")], new ApiCatalog(graph, permissions), permissions, Ct);
 
         Assert.Equal(["Granted", "AlreadyGranted", "Granted"], results.Select(r => r.Status));
+        Assert.Contains("GET /v1.0/oauth2PermissionGrants?$filter=clientId eq 'client-1' and consentType eq 'AllPrincipals' and resourceId eq 'graph-sp'", calls);
         Assert.Contains("""PATCH /v1.0/oauth2PermissionGrants/g-1 {"scope":"openid User.Read Policy.Read.All"}""", calls);
         Assert.Single(calls, c => c.StartsWith("POST", StringComparison.Ordinal));
         Assert.Contains("""POST /v1.0/servicePrincipals/graph-sp/appRoleAssignedTo {"principalId":"client-1","resourceId":"graph-sp","appRoleId":"r-2"}""", calls);

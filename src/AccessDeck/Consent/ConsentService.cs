@@ -30,13 +30,14 @@ public sealed partial class ConsentService(RestClient rest) : IConsentBackend
         var clientId = sp.Body.Str("id")!;
         app = app with { DisplayName = sp.Body.Str("displayName") ?? app.DisplayName };
 
-        var grantsTask = rest.GetAllAsync(Api.Graph, $"/v1.0/oauth2PermissionGrants?$filter={Uri.EscapeDataString($"clientId eq '{clientId}'")}", Scopes, ct);
+        var grantsTask = rest.GetAllAsync(Api.Graph,
+            $"/v1.0/oauth2PermissionGrants?$filter={Uri.EscapeDataString($"clientId eq '{clientId}' and consentType eq 'AllPrincipals'")}", Scopes, ct);
         var rolesTask = rest.GetAllAsync(Api.Graph, $"/v1.0/servicePrincipals/{clientId}/appRoleAssignments", Scopes, ct);
         var (grants, roles) = (await grantsTask, await rolesTask);
         if (!grants.Ok || !roles.Ok) return [new ConsentRow { App = app, ClientId = clientId, Error = Error(grants.Ok ? roles : grants) }];
 
         var rows = new List<ConsentRow>();
-        foreach (var g in grants.Body.Items().Where(g => g.Str("consentType") == "AllPrincipals"))
+        foreach (var g in grants.Body.Items())
         {
             var api = (await TryCatalogAsync(g.Str("resourceId")!, null, ct)).Api;
             rows.AddRange((g.Str("scope") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(s => new ConsentRow
@@ -106,9 +107,10 @@ public sealed partial class ConsentService(RestClient rest) : IConsentBackend
     private async Task<ActionResult> GrantScopesAsync(ServicePrincipal app, ServicePrincipal api, IReadOnlyList<string> scopes, CancellationToken ct)
     {
         var target = $"{app.DisplayName} · {api.DisplayName}";
-        var grants = await rest.GetAllAsync(Api.Graph, $"/v1.0/oauth2PermissionGrants?$filter={Uri.EscapeDataString($"clientId eq '{app.Id}'")}", Scopes, ct);
+        var filter = $"clientId eq '{app.Id}' and consentType eq 'AllPrincipals' and resourceId eq '{api.Id}'";
+        var grants = await rest.GetAllAsync(Api.Graph, $"/v1.0/oauth2PermissionGrants?$filter={Uri.EscapeDataString(filter)}", Scopes, ct);
         if (!grants.Ok) return new ActionResult(target, false, "Failed", Error(grants));
-        var existing = grants.Body.Items().FirstOrDefault(g => g.Str("consentType") == "AllPrincipals" && g.Str("resourceId") == api.Id);
+        var existing = grants.Body.Items().FirstOrDefault();
         var current = (existing.Str("scope") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var added = scopes.Except(current, StringComparer.OrdinalIgnoreCase).ToList();
         if (added.Count == 0) return new ActionResult(target, true, "AlreadyGranted", $"Already granted: {string.Join(' ', scopes)}");

@@ -107,8 +107,8 @@ function Resolve-ServicePrincipal {
         if ($byAppId) { $byAppId } else { Invoke-Graph GET "/v1.0/servicePrincipals/$Identity`?`$select=$select" -IgnoreNotFound }
     }
     else {
-        $name = $Identity.Replace("'", "''")
-        (Invoke-Graph GET "/v1.0/servicePrincipals?`$filter=displayName eq '$name'&`$select=$select").value | Select-Object -First 1
+        $filter = [uri]::EscapeDataString("displayName eq '$($Identity.Replace("'", "''"))'")
+        (Invoke-Graph GET "/v1.0/servicePrincipals?`$filter=$filter&`$select=$select").value | Select-Object -First 1
     }
     if (-not $sp) {
         throw "No service principal found for $Role '$Identity' in this tenant. AccessDeck never creates enterprise apps " +
@@ -126,8 +126,9 @@ if ($Scope) {
         if ($s -notin $catalog) { throw "Unknown delegated permission '$s' for API '$($api.displayName)'." }
     }
 
-    $grant = (Invoke-Graph GET "/v1.0/oauth2PermissionGrants?`$filter=clientId eq '$($client.id)'").value |
-        Where-Object { $_.consentType -eq 'AllPrincipals' -and $_.resourceId -eq $api.id } | Select-Object -First 1
+    # Filtered on the server: an app can have many per-user grants, and only the first page comes back.
+    $filter = "clientId eq '$($client.id)' and consentType eq 'AllPrincipals' and resourceId eq '$($api.id)'"
+    $grant = (Invoke-Graph GET "/v1.0/oauth2PermissionGrants?`$filter=$filter").value | Select-Object -First 1
     $current = @(if ($grant) { "$($grant.scope)".Split(' ', [StringSplitOptions]::RemoveEmptyEntries) })
 
     if ($Revoke) {
