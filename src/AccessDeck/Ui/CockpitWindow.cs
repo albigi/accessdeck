@@ -53,11 +53,12 @@ public sealed class CockpitWindow : Window
     private readonly FrameView _eligibleFrame;
     private readonly FrameView _activeFrame;
     private readonly FrameView _tapFrame;
-    private readonly FrameView _consentFrame;
+    private readonly FrameView _appsFrame, _grantsFrame;
     private readonly TableView _eligibleTable;
     private readonly TableView _activeTable;
     private readonly TableView _tapTable;
-    private readonly TableView _consentTable;
+    /// <summary>App consent: tracked apps (the row cursor is the selected app) above the selected app's grants.</summary>
+    private readonly TableView _appsTable, _grantsTable;
     private readonly ListView _logView;
     private readonly ObservableCollection<string> _log = [];
     private readonly Shortcut _f2, _f3, _f4, _f6, _f7, _f9;
@@ -71,6 +72,8 @@ public sealed class CockpitWindow : Window
     private List<ActiveRole> _active = [];
     private List<TapUserRow> _tapRows = [];
     private List<ConsentRow> _consentRows = [];
+    private List<ConsentApp> _consentApps = [];
+    private List<ConsentRow> _grantRows = [];
     private DateTimeOffset? _pimRefreshed, _tapRefreshed, _consentRefreshed;
     /// <summary>App consent loads on first visit to its tab, so users who never open it are never asked for its scopes.</summary>
     private bool _consentLoaded;
@@ -108,13 +111,15 @@ public sealed class CockpitWindow : Window
         _eligibleTable = CreateTable();
         _activeTable = CreateTable();
         _tapTable = CreateTable();
-        _consentTable = CreateTable();
+        _appsTable = CreateTable();
+        _grantsTable = CreateTable();
 
         // Each frame: a table above a one-line button bar.
         _eligibleTable.Height = Dim.Fill(1);
         _activeTable.Height = Dim.Fill(1);
         _tapTable.Height = Dim.Fill(1);
-        _consentTable.Height = Dim.Fill(1);
+        _appsTable.Height = Dim.Fill(1);
+        _grantsTable.Height = Dim.Fill(1);
         Button[] eligibleBar = [Btn("Activate", ActivatePim), Btn("★ Favorites", CheckFavorites), Btn("Clear checks", ClearPimChecks), Btn("Refresh", () => RefreshPim())];
         Button[] activeBar = [Btn("Deactivate", DeactivatePim), Btn("Refresh", () => RefreshPim())];
         Button[] tapBar =
@@ -122,11 +127,8 @@ public sealed class CockpitWindow : Window
             Btn("Issue TAP", IssueTap), Btn("Delete TAP", DeleteTap), Btn("Add users…", AddUsers), Btn("Discover", DiscoverUsers),
             Btn("Untrack", RemoveUsers), Btn("Save to config…", SaveUsersToConfig), Btn("Refresh", () => RefreshTap()),
         ];
-        Button[] consentBar =
-        [
-            Btn("Grant…", GrantConsent), Btn("Revoke", RevokeConsent), Btn("Add apps…", AddApps), Btn("Untrack", UntrackApps),
-            Btn("Refresh", () => RefreshConsent()),
-        ];
+        Button[] appsBar = [Btn("Grant…", GrantConsent), Btn("Add apps…", AddApps), Btn("Untrack", UntrackApp), Btn("Refresh", () => RefreshConsent())];
+        Button[] grantsBar = [Btn("Revoke", RevokeConsent), Btn("Clear checks", ClearConsentChecks)];
 
         _eligibleFrame = new FrameView { Title = "Eligible roles", X = 0, Y = 0, Width = Dim.Fill(), Height = Dim.Percent(58) };
         _eligibleFrame.Add(_eligibleTable, ButtonBar(eligibleBar), Legend());
@@ -139,13 +141,20 @@ public sealed class CockpitWindow : Window
         _tapFrame.Add(_tapTable, ButtonBar(tapBar));
         _tapTab = new View { X = 0, Y = 0, Width = Dim.Fill(), Height = Dim.Fill(), CanFocus = true, Visible = false };
         _tapTab.Add(_tapFrame);
-        _consentFrame = new FrameView { Title = "Tracked apps", X = 0, Y = 0, Width = Dim.Fill(), Height = Dim.Fill() };
-        _consentFrame.Add(_consentTable, ButtonBar(consentBar));
+        // Sized to the tracked apps (plus border, header and button bar), at most half the tab; the grants take the rest.
+        _appsFrame = new FrameView
+        {
+            Title = "Tracked apps", X = 0, Y = 0, Width = Dim.Fill(),
+            Height = Dim.Func(_ => Math.Min(Math.Max(_consentApps.Count, 1) + 5, Math.Max(7, _consentTab!.Viewport.Height / 2))),
+        };
+        _appsFrame.Add(_appsTable, ButtonBar(appsBar));
+        _grantsFrame = new FrameView { Title = "Admin consent", X = 0, Y = Pos.Bottom(_appsFrame), Width = Dim.Fill(), Height = Dim.Fill() };
+        _grantsFrame.Add(_grantsTable, ButtonBar(grantsBar));
         _consentTab = new View { X = 0, Y = 0, Width = Dim.Fill(), Height = Dim.Fill(), CanFocus = true, Visible = false };
-        _consentTab.Add(_consentFrame);
+        _consentTab.Add(_appsFrame, _grantsFrame);
         _pimStops = [[_eligibleTable], eligibleBar, [_activeTable], activeBar];
         _tapStops = [[_tapTable], tapBar];
-        _consentStops = [[_consentTable], consentBar];
+        _consentStops = [[_appsTable], appsBar, [_grantsTable], grantsBar];
 
         _pimTabLabel = TabLabel(StartTab.Pim, X: 1);
         _tapTabLabel = TabLabel(StartTab.Tap, X: Pos.Right(_pimTabLabel) + 1);
@@ -164,7 +173,7 @@ public sealed class CockpitWindow : Window
         _f3 = Shortcut(Key.F3, "Deactivate", () => Dispatch(DeactivatePim, DeleteTap, RevokeConsent));
         _f4 = Shortcut(Key.F4, "Favorites", () => Dispatch(CheckFavorites, AddUsers, AddApps));
         _f6 = Shortcut(Key.F6, "Clear", () => Dispatch(ClearPimChecks, DiscoverUsers, ClearConsentChecks));
-        _f7 = Shortcut(Key.F7, "Untrack", () => Dispatch(() => { }, RemoveUsers, UntrackApps));
+        _f7 = Shortcut(Key.F7, "Untrack", () => Dispatch(() => { }, RemoveUsers, UntrackApp));
         _f9 = Shortcut(Key.F9, "Save", () => Dispatch(() => { }, SaveUsersToConfig, () => { }));
         _update = Shortcut(Key.U.WithCtrl, "Update", UpdateNow);
         _statusBar = new StatusBar(
@@ -196,11 +205,11 @@ public sealed class CockpitWindow : Window
 
         // Focus is shown with text colour/style only; no inverted backgrounds for the focused section, button or row.
         SetScheme(Flat(GetScheme()));
-        foreach (var table in new[] { _eligibleTable, _activeTable, _tapTable, _consentTable }) table.SetScheme(Flat(GetScheme(), focusStyle: RowCursorStyle));
+        foreach (var table in new[] { _eligibleTable, _activeTable, _tapTable, _appsTable, _grantsTable }) table.SetScheme(Flat(GetScheme(), focusStyle: RowCursorStyle));
         ConfigureEligibleTable();
         ConfigureActiveTable();
         ConfigureTapTable();
-        ConfigureConsentTable();
+        ConfigureConsentTables();
         UpdateHeader();
         UpdateTabStrip();
         UpdateShortcuts();
@@ -636,38 +645,78 @@ public sealed class CockpitWindow : Window
         _tapTable.Update();
     }
 
-    private const int ConsentTypeColumn = 3;
-
-    private void ConfigureConsentTable()
+    /// <summary>A tracked app and its consent rows (one placeholder row when it has no admin consent or failed to load).</summary>
+    private sealed record ConsentApp(TrackedApp App, List<ConsentRow> Rows)
     {
-        WireChecks(_consentTable, () => _consentRows, r => r.Selected, (r, v) => r.Selected = v, UpdateFrameTitles);
-        _consentTable.Style.RowColorGetter = args =>
-        {
-            if (args.RowIndex < 0 || args.RowIndex >= _consentRows.Count) return null!;
-            var r = _consentRows[args.RowIndex];
-            if (r.Selected) return Tint(_consentTable, PendingColor);
-            if (r.Error is not null) return Tint(_consentTable, new Color(ColorName16.Red));
-            if (r.Permission is null) return Tint(_consentTable, new Color(ColorName16.Gray));
-            return null!;
-        };
-        // Application permissions act without a signed-in user, so they get the stronger (directory role) colour.
-        ColorColumn(_consentTable, ConsentTypeColumn, row => row < _consentRows.Count && _consentRows[row].Permission is not null
-            ? _consentRows[row].Kind == PermissionKind.Application ? DirectoryColor : AzureColor
-            : null);
-        SetConsentSource();
+        public string? ClientId => Rows[0].ClientId;
+        public string? Error => Rows[0].Error;
+        public bool HasGrants => Rows[0].Permission is not null;
     }
 
-    private void SetConsentSource()
+    private const int GrantTypeColumn = 2;
+
+    private ConsentApp? SelectedApp => _appsTable.Value?.SelectedCell.Y is int i && i >= 0 && i < _consentApps.Count ? _consentApps[i] : null;
+
+    private void ConfigureConsentTables()
     {
-        _consentTable.Table = new EnumerableTableSource<ConsentRow>(_consentRows, new Dictionary<string, Func<ConsentRow, object>>
+        _appsTable.ValueChanged += (_, _) => ShowSelectedApp();
+        _appsTable.Style.RowColorGetter = args =>
+        {
+            if (args.RowIndex < 0 || args.RowIndex >= _consentApps.Count) return null!;
+            var a = _consentApps[args.RowIndex];
+            if (a.Error is not null) return Tint(_appsTable, new Color(ColorName16.Red));
+            return a.HasGrants ? null! : Tint(_appsTable, new Color(ColorName16.Gray));
+        };
+        WireChecks(_grantsTable, () => _grantRows, r => r.Selected, (r, v) => r.Selected = v, UpdateFrameTitles);
+        _grantsTable.Style.RowColorGetter = args =>
+            args.RowIndex >= 0 && args.RowIndex < _grantRows.Count && _grantRows[args.RowIndex].Selected ? Tint(_grantsTable, PendingColor) : null!;
+        // Application permissions act without a signed-in user, so they get the stronger (directory role) colour.
+        ColorColumn(_grantsTable, GrantTypeColumn, row => row < _grantRows.Count
+            ? _grantRows[row].Kind == PermissionKind.Application ? DirectoryColor : AzureColor
+            : null);
+        SetConsentSources();
+    }
+
+    /// <summary>Rebuilds the apps table from <see cref="_consentRows"/>, keeping the selected app (or the cursor row).</summary>
+    private void SetConsentSources()
+    {
+        var selected = SelectedApp?.App.AppId;
+        var cursor = Math.Max(0, _appsTable.Value?.SelectedCell.Y ?? 0);
+        _consentApps = _consentRows.GroupBy(r => r.App.AppId, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new ConsentApp(g.First().App, g.ToList())).ToList();
+        _appsTable.Table = new EnumerableTableSource<ConsentApp>(_consentApps, new Dictionary<string, Func<ConsentApp, object>>
+        {
+            ["App"] = a => a.App.DisplayName,
+            ["App ID"] = a => a.App.AppId,
+            ["Admin consent"] = a =>
+            {
+                if (a.Error is { } e) return $"⚠ {e}";
+                if (!a.HasGrants) return "no admin consent";
+                var delegated = a.Rows.Count(r => r.Kind == PermissionKind.Delegated);
+                var application = a.Rows.Count - delegated;
+                return string.Join(" · ", new[] { delegated > 0 ? $"{delegated} delegated" : null, application > 0 ? $"{application} application" : null }.OfType<string>());
+            },
+        });
+        _appsTable.Update();
+        var row = _consentApps.FindIndex(a => string.Equals(a.App.AppId, selected, StringComparison.OrdinalIgnoreCase));
+        if (_consentApps.Count > 0) _appsTable.SetSelection(0, row >= 0 ? row : Math.Min(cursor, _consentApps.Count - 1), false, null!);
+        ShowSelectedApp();
+        _consentTab.SetNeedsLayout();
+    }
+
+    /// <summary>Shows the grants of the app under the cursor; checks stay on their rows, but only the shown ones are revoked.</summary>
+    private void ShowSelectedApp()
+    {
+        _grantRows = SelectedApp is { HasGrants: true } a ? a.Rows : [];
+        _grantsTable.Table = new EnumerableTableSource<ConsentRow>(_grantRows, new Dictionary<string, Func<ConsentRow, object>>
         {
             [" "] = r => Check(r.Selected),
-            ["App"] = r => r.App.DisplayName,
             ["API"] = r => r.Api?.DisplayName ?? "",
-            ["Type"] = r => r.Permission is null ? "" : r.Kind.ToString(),
-            ["Permission"] = r => r.Permission ?? r.Error ?? "(no admin consent)",
+            ["Type"] = r => r.Kind.ToString(),
+            ["Permission"] = r => r.Permission!,
         });
-        _consentTable.Update();
+        _grantsTable.Update();
+        UpdateFrameTitles();
     }
 
     private void UpdateFrameTitles()
@@ -681,8 +730,10 @@ public sealed class CockpitWindow : Window
         _activeFrame.Title = $"Active roles ({_active.Count}: {Kinds(_active)}) · {_active.Count(r => r.IsActivated)} PIM activation(s), {_active.Count(r => !r.IsActivated)} permanent" +
             Checked(_active.Count(r => r.Selected));
         _tapFrame.Title = $"Tracked users ({_tapRows.Count})" + Checked(_tapRows.Count(r => r.Selected));
-        _consentFrame.Title = $"Tracked apps ({_consentRows.DistinctBy(r => r.App.AppId).Count()}) · {_consentRows.Count(r => r.Permission is not null)} admin-consented permission(s)" +
-            Checked(_consentRows.Count(r => r.Selected));
+        _appsFrame.Title = $"Tracked apps ({_consentApps.Count}) · {_consentRows.Count(r => r.Permission is not null)} admin-consented permission(s)";
+        _grantsFrame.Title = SelectedApp is { } app
+            ? $"Admin consent · {app.App.DisplayName} ({_grantRows.Count})" + Checked(_grantRows.Count(r => r.Selected))
+            : "Admin consent";
     }
 
     /// <summary>Checked rows, or the current row when nothing is checked and the table (or its button bar) has focus.</summary>
@@ -1172,8 +1223,7 @@ public sealed class CockpitWindow : Window
                 // Stable sort: rows of one app keep the backend's API / type / permission order.
                 _consentRows = rows.OrderBy(r => r.App.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
                 _consentRefreshed = DateTimeOffset.Now;
-                SetConsentSource();
-                UpdateFrameTitles();
+                SetConsentSources();
                 UpdateHeader();
                 if (!quiet)
                     Log($"App consent: {apps.Count} tracked app(s), {rows.Count(r => r.Permission is not null)} admin-consented permission(s)." +
@@ -1186,44 +1236,41 @@ public sealed class CockpitWindow : Window
 
     private void GrantConsent()
     {
-        var rows = Targets(_consentTable, _consentRows, r => r.Selected);
-        var apps = rows.Where(r => r.ClientId is not null).DistinctBy(r => r.ClientId)
-            .Select(r => new ServicePrincipal(r.ClientId!, r.App.AppId, r.App.DisplayName)).ToList();
-        if (apps.Count == 0) { Log("Check one or more apps (Space), or add one with Add apps (F4), then F2."); return; }
-        if (Dialogs.GrantPermissions(_app, _ctx.Consent, apps, _consentRows, Log) is not { } picked) return;
+        if (SelectedApp is not { } selected) { Log("Add an app with Add apps (F4), select it, then F2."); return; }
+        if (selected.ClientId is not { } clientId) { Log($"⚠ Cannot grant to {selected.App.DisplayName}: {selected.Error}"); return; }
+        var client = new ServicePrincipal(clientId, selected.App.AppId, selected.App.DisplayName);
+        if (Dialogs.GrantPermissions(_app, _ctx.Consent, client, _consentRows, Log) is not { } picked) return;
         var (api, permissions) = picked;
 
-        var lines = apps.Take(8).Select(a => $"• {a.DisplayName}").ToList();
-        if (apps.Count > 8) lines.Add($"… and {apps.Count - 8} more");
+        var lines = new List<string>();
         foreach (var kind in new[] { PermissionKind.Delegated, PermissionKind.Application })
         {
             var values = permissions.Where(p => p.Kind == kind).Select(p => p.Value).ToList();
-            if (values.Count > 0) lines.Add($"\n{kind}: {string.Join(", ", values)}");
+            if (values.Count > 0) lines.Add($"{kind}: {string.Join(", ", values)}");
         }
         lines.Add(permissions.Any(p => p.Kind == PermissionKind.Application)
             ? "\nApplication permissions let the app act without a signed-in user. Microsoft Graph ones need Privileged Role Administrator."
             : "\nDelegated permissions are consented for all users of the app.");
-        if (!Dialogs.Confirm(_app, "Grant admin consent", $"Grant {api.Api.DisplayName} permissions to {apps.Count} app(s)?\n\n{string.Join("\n", lines)}", "_Grant")) return;
+        if (!Dialogs.Confirm(_app, "Grant admin consent", $"Grant {api.Api.DisplayName} permissions to {client.DisplayName}?\n\n{string.Join("\n", lines)}", "_Grant")) return;
 
-        var results = RunAction($"Granting {permissions.Count} permission(s)…", ct => _ctx.Consent.GrantAsync(apps, api, permissions, ct));
+        var results = RunAction($"Granting {permissions.Count} permission(s)…", ct => _ctx.Consent.GrantAsync([client], api, permissions, ct));
         if (results is null) return;
         LogResults("Grant consent", results);
         if (results.Any(r => !r.Success)) Dialogs.Results(_app, "Grant results", results);
-        ClearConsentChecks();
         RefreshConsent(quiet: true);
     }
 
     private void RevokeConsent()
     {
-        var rows = Targets(_consentTable, _consentRows, r => r.Selected).Where(r => r.Permission is not null).ToList();
+        var rows = Targets(_grantsTable, _grantRows, r => r.Selected);
         if (rows.Count == 0) { Log("Check the permissions to revoke (Space), then F3."); return; }
-        var names = string.Join("\n", rows.Take(10).Select(r => $"• {r.App.DisplayName} · {r.Api?.DisplayName} · {r.Permission} ({r.Kind})"));
+        var names = string.Join("\n", rows.Take(10).Select(r => $"• {r.Api?.DisplayName} · {r.Permission} ({r.Kind})"));
         if (rows.Count > 10) names += $"\n… and {rows.Count - 10} more";
         // AccessDeck signs in with this app, so revoking its delegated scopes can lock this tab (and Graph PowerShell) out.
         var self = rows.Any(r => r.App.AppId == TokenProvider.GraphClientId && r.Kind == PermissionKind.Delegated)
             ? "\n\nAccessDeck and Microsoft Graph PowerShell sign in with Microsoft Graph Command Line Tools: they lose these permissions for every user."
             : "";
-        if (!Dialogs.Confirm(_app, "Revoke admin consent", $"Revoke {rows.Count} permission(s)?\n\n{names}{self}", "_Revoke")) return;
+        if (!Dialogs.Confirm(_app, "Revoke admin consent", $"Revoke {rows.Count} permission(s) of {rows[0].App.DisplayName}?\n\n{names}{self}", "_Revoke")) return;
 
         var results = RunAction($"Revoking {rows.Count} permission(s)…", ct => _ctx.Consent.RevokeAsync(rows, ct));
         if (results is null) return;
@@ -1247,23 +1294,21 @@ public sealed class CockpitWindow : Window
         RefreshConsent(quiet: true);
     }
 
-    private void UntrackApps()
+    private void UntrackApp()
     {
-        var ids = Targets(_consentTable, _consentRows, r => r.Selected).Select(r => r.App.AppId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (ids.Count == 0) { Log("Check apps to stop tracking, then Untrack (F7)."); return; }
-        if (!Dialogs.Confirm(_app, "Stop tracking", $"Stop tracking {ids.Count} app(s)? Their permissions are not changed.", "_Untrack")) return;
-        _ctx.State.TrackedApps.RemoveAll(a => ids.Contains(a.AppId));
+        if (SelectedApp is not { } selected) { Log("Select an app to stop tracking, then Untrack (F7)."); return; }
+        if (!Dialogs.Confirm(_app, "Stop tracking", $"Stop tracking {selected.App.DisplayName}? Its permissions are not changed.", "_Untrack")) return;
+        _ctx.State.TrackedApps.RemoveAll(a => string.Equals(a.AppId, selected.App.AppId, StringComparison.OrdinalIgnoreCase));
         SaveState();
-        _consentRows = _consentRows.Where(r => !ids.Contains(r.App.AppId)).ToList();
-        SetConsentSource();
-        UpdateFrameTitles();
-        Log($"Stopped tracking {ids.Count} app(s).");
+        _consentRows = _consentRows.Except(selected.Rows).ToList();
+        SetConsentSources();
+        Log($"Stopped tracking {selected.App.DisplayName}.");
     }
 
     private void ClearConsentChecks()
     {
         foreach (var r in _consentRows) r.Selected = false;
-        _consentTable.SetNeedsDraw();
+        _grantsTable.SetNeedsDraw();
         UpdateFrameTitles();
     }
 

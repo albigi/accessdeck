@@ -204,15 +204,14 @@ internal static class Dialogs
     private const string GraphAppId = "00000003-0000-0000-c000-000000000000";
 
     /// <summary>
-    /// Pick an API (Microsoft Graph by default) and the delegated scopes or application roles to grant to <paramref name="apps"/>.
+    /// Pick an API (Microsoft Graph by default) and the delegated scopes or application roles to grant to <paramref name="client"/>.
     /// <paramref name="rows"/> are the current grants, shown next to each permission. Null when cancelled.
     /// </summary>
     public static (ApiCatalog Api, List<ApiPermission> Permissions)? GrantPermissions(IApplication app, IConsentBackend backend,
-        IReadOnlyList<ServicePrincipal> apps, IReadOnlyList<ConsentRow> rows, Action<string> log)
+        ServicePrincipal client, IReadOnlyList<ConsentRow> rows, Action<string> log)
     {
-        var names = string.Join(", ", apps.Take(3).Select(a => a.DisplayName)) + (apps.Count > 3 ? $" and {apps.Count - 3} more" : "");
         using var d = new Dialog { Title = "Grant admin consent", Width = Dim.Percent(85), Height = Dim.Percent(80) };
-        d.Add(new Label { X = 1, Y = 0, Width = Dim.Fill(1), Text = $"Grant to: {names}" });
+        d.Add(new Label { X = 1, Y = 0, Width = Dim.Fill(1), Text = $"Grant to: {client.DisplayName}" });
         var y = 2;
         var fApi = Field(d, "API:", "Microsoft Graph", ref y);
         var cApp = new CheckBox { X = LabelWidth + 1, Y = y++, Text = "_Application permissions (app-only) instead of delegated" };
@@ -233,12 +232,8 @@ internal static class Dialogs
                 else chosen.Remove(shown[i]);
         }
 
-        string Granted(ApiPermission p)
-        {
-            var n = apps.Count(a => rows.Any(r => r.ClientId == a.Id && r.Api?.Id == catalog!.Api.Id && r.Kind == p.Kind &&
-                string.Equals(r.Permission, p.Value, StringComparison.OrdinalIgnoreCase)));
-            return n == 0 ? "" : n == apps.Count ? "✔ granted" : $"✔ {n} of {apps.Count}";
-        }
+        string Granted(ApiPermission p) => rows.Any(r => r.ClientId == client.Id && r.Api?.Id == catalog!.Api.Id && r.Kind == p.Kind &&
+            string.Equals(r.Permission, p.Value, StringComparison.OrdinalIgnoreCase)) ? "✔ granted" : "";
 
         void Show()
         {
@@ -451,13 +446,14 @@ internal static class Dialogs
               F7  stop tracking checked users            F5  refresh
               F9  save the tracked users to "tap.users" in the config file (tracked on every start)
 
-            App consent tab                     (buttons: Grant, Revoke, Add apps, Untrack, Refresh)
-              One row per tenant-wide (admin) consented permission of each tracked enterprise app.
+            App consent tab                     (buttons: Grant, Add apps, Untrack, Refresh / Revoke, Clear checks)
+              Top: one row per tracked enterprise app; the row under the cursor is the selected app.
+              Bottom: the selected app's tenant-wide (admin) consented permissions, per API.
               Type    Delegated = for signed-in users (cyan)   Application = app-only, no signed-in user (magenta)
-              F2  grant permissions of an API (Microsoft Graph by default) to checked apps
-              F3  revoke checked permissions
+              F2  grant permissions of an API (Microsoft Graph by default) to the selected app
+              F3  revoke checked permissions of the selected app (or the current row)
               F4  add apps to track (search by name, app id or object id; optionally only apps of your tenant)
-              F6  clear all checks          F7  stop tracking checked apps          F5  refresh
+              F6  clear all checks          F7  stop tracking the selected app          F5  refresh
               Needs Cloud Application Administrator or Application Administrator (Privileged Role Administrator for
               Microsoft Graph application permissions), and consent from Grant-AccessDeckConsent.ps1 -IncludeAppConsent.
 
