@@ -108,7 +108,11 @@ function Resolve-ServicePrincipal {
     }
     else {
         $filter = [uri]::EscapeDataString("displayName eq '$($Identity.Replace("'", "''"))'")
-        (Invoke-Graph GET "/v1.0/servicePrincipals?`$filter=$filter&`$select=$select").value | Select-Object -First 1
+        $found = @((Invoke-Graph GET "/v1.0/servicePrincipals?`$filter=$filter&`$select=$select").value)
+        if ($found.Count -gt 1) {
+            throw "$($found.Count) service principals are named '$Identity'. Pass the app id instead: $($found.appId -join ', ')."
+        }
+        $found | Select-Object -First 1
     }
     if (-not $sp) {
         throw "No service principal found for $Role '$Identity' in this tenant. AccessDeck never creates enterprise apps " +

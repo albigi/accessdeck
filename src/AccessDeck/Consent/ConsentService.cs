@@ -16,7 +16,8 @@ public sealed partial class ConsentService(RestClient rest) : IConsentBackend
 {
     private const string SpSelect = "$select=id,appId,displayName,appOwnerOrganizationId";
     private static readonly string[] Scopes = TokenProvider.ConsentScopes;
-    private readonly ConcurrentDictionary<string, ApiCatalog> _catalogs = new();
+    // Tasks, so apps loading in parallel share one fetch of the same API's catalog.
+    private readonly ConcurrentDictionary<string, Task<ApiCatalog>> _catalogs = new();
     private string? _tenantId;
 
     public async Task<IReadOnlyList<ConsentRow>> LoadAsync(IReadOnlyList<TrackedApp> apps, CancellationToken ct)
@@ -87,7 +88,8 @@ public sealed partial class ConsentService(RestClient rest) : IConsentBackend
     public async Task<ApiCatalog> GetCatalogAsync(string apiAppId, CancellationToken ct)
     {
         var catalog = await FetchCatalogAsync(ByAppId(apiAppId), ct);
-        return _catalogs[catalog.Api.Id] = catalog;
+        _catalogs[catalog.Api.Id] = Task.FromResult(catalog);
+        return catalog;
     }
 
     public async Task<IReadOnlyList<ActionResult>> GrantAsync(IReadOnlyList<ServicePrincipal> apps, ApiCatalog api, IReadOnlyList<ApiPermission> permissions, CancellationToken ct)
@@ -174,9 +176,14 @@ public sealed partial class ConsentService(RestClient rest) : IConsentBackend
     /// <summary>Catalog of a resource service principal by object id; on failure a stub named after the id so rows still render.</summary>
     private async Task<ApiCatalog> TryCatalogAsync(string id, string? name, CancellationToken ct)
     {
-        if (_catalogs.TryGetValue(id, out var cached)) return cached;
-        try { return _catalogs[id] = await FetchCatalogAsync($"/v1.0/servicePrincipals/{id}", ct); }
-        catch (InvalidOperationException) { return new ApiCatalog(new ServicePrincipal(id, "", name ?? id), []); }
+        var task = _catalogs.GetOrAdd(id, _ => FetchCatalogAsync($"/v1.0/servicePrincipals/{id}", CancellationToken.None));
+        try { return await task.WaitAsync(ct); }
+        catch when (task.IsFaulted || task.IsCanceled)
+        {
+            _catalogs.TryRemove(new(id, task));
+            if (task.Exception?.InnerException is InvalidOperationException) return new ApiCatalog(new ServicePrincipal(id, "", name ?? id), []);
+            throw;
+        }
     }
 
     private async Task<ApiCatalog> FetchCatalogAsync(string uri, CancellationToken ct)

@@ -271,7 +271,10 @@ internal static class Dialogs
                     if (!Guid.TryParse(query, out _))
                     {
                         var hits = await backend.SearchAsync(query, false, CancellationToken.None);
-                        appId = (hits.FirstOrDefault(h => string.Equals(h.DisplayName, query, StringComparison.OrdinalIgnoreCase)) ?? hits.FirstOrDefault()
+                        var exact = hits.Where(h => string.Equals(h.DisplayName, query, StringComparison.OrdinalIgnoreCase)).ToList();
+                        if (exact.Count > 1)
+                            throw new InvalidOperationException($"{exact.Count} enterprise apps are named '{query}'; enter the app ID ({string.Join(", ", exact.Select(e => e.AppId))}).");
+                        appId = (exact.FirstOrDefault() ?? hits.FirstOrDefault()
                             ?? throw new InvalidOperationException($"No enterprise app matches '{query}'.")).AppId;
                     }
                     var cat = await backend.GetCatalogAsync(appId, CancellationToken.None);
