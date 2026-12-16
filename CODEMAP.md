@@ -61,7 +61,8 @@ scripts/*.ps1 ─> scripts/AccessDeck.Common.psm1         (config lookup, Graph/
 | `scripts/Grant-AppConsent.ps1` | Grant or `-Revoke` admin consent (delegated `-Scope` / application `-AppRole`) for any existing enterprise app and API. | |
 
 Repo plumbing: `AccessDeck.slnx` (solution), `Directory.Build.props` (version, optional git-ignored `Directory.Build.local.props`),
-`Directory.Packages.props` (central package versions), `nuget.config`, `accessdeck.schema.json` / `accessdeck.example.json`
+`Directory.Packages.props` (central package versions), `global.json` (`dotnet test` runs in Microsoft.Testing.Platform
+mode), `nuget.config`, `accessdeck.schema.json` / `accessdeck.example.json`
 (config schema and example; the example is loaded by a test), `.github/workflows/ci.yml` (build/test on Windows + Linux,
 single-file publish smoke test, script parse + PSScriptAnalyzer, hook syntax), `.github/workflows/codemap-sync.md`
 (gh-aw, non-blocking: a `drift` job runs the code map check on PRs that touch `src/`, and only on drift an agent pushes a
@@ -89,6 +90,7 @@ single-file publish smoke test, script parse + PSScriptAnalyzer, hook syntax), `
 ## Gotchas
 
 - `System.Text.Json` is referenced directly to override the older version pulled in by `Terminal.Gui` via `Microsoft.Extensions.Configuration.Json`.
+- xUnit v3 4.x (MTP v2) fails `dotnet test` in VSTest mode on the .NET 10 SDK, hence `global.json`; VSTest options such as `--logger` are rejected, use MTP ones (`--output detailed`, `--filter-method`).
 - Graph and ARM use different casing for the same field: `afterDuration` (Graph) vs `AfterDuration` (ARM), and ARM also needs `endDateTime: null`.
 - `RoleAssignmentExists` means the role is already active: report success, not failure.
 - Tenant-wide ARM `asTarget()` can fail for some accounts; `LoadAzureAsync` falls back to per-subscription queries.

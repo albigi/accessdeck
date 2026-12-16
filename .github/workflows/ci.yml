@@ -39,7 +39,7 @@ jobs:
         run: dotnet build AccessDeck.slnx --configuration Release --no-restore -warnaserror
 
       - name: Test
-        run: dotnet test AccessDeck.slnx --configuration Release --no-build --logger "console;verbosity=normal"
+        run: dotnet test AccessDeck.slnx --configuration Release --no-build --output detailed
 
   publish-smoke:
     name: Publish & smoke test (win-x64)
