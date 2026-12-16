@@ -14,3 +14,5 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "github/gh-aw-actions/*" # Version-locked to the gh-aw compiler: upgrade gh-aw and run `gh aw compile` instead.
