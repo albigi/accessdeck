@@ -21,7 +21,7 @@ AccessDeck uses the first file it finds:
   "userPrincipalName": "admin@contoso.com",   // optional: refuse sign-in as any other account (B2B guest UPNs match)
   "auth": "broker",                           // broker | browser | devicecode
   "azure": true,                              // false: directory roles and TAPs only, no Azure Resource Manager
-  "startTab": "pim",                          // pim | tap
+  "startTab": "pim",                          // pim | tap | consent
   "updateCheck": true,                        // false: never check GitHub for a newer release
   "defaults": { "justification": "Routine administration", "durationHours": 8, "ticketNumber": "", "ticketSystem": "" },
   "entraRoles": [ "User Administrator", { "role": "Groups Administrator", "directoryScopeId": "/administrativeUnits/<id>" } ],
@@ -67,7 +67,7 @@ Each option (except `--home`, `--exit-after`, `--sign-out`, `--tap-reusable`, `-
 | `--tap-lifetime <hours>` | `ACCESSDECK_TAP_LIFETIME` | Default TAP lifetime. |
 | `--tap-once` / `--tap-reusable` | `ACCESSDECK_TAP_ONCE=1` | Default TAP usage. |
 | `--tap-user <upn>` *(repeatable)* | `ACCESSDECK_TAP_USER` | Track a user on the TAP tab. |
-| `--tab pim\|tap` | `ACCESSDECK_TAB` | Start tab. |
+| `--tab pim\|tap\|consent` | `ACCESSDECK_TAB` | Start tab. |
 | `--home <dir>` | `ACCESSDECK_HOME` | Folder for local state and the per-user config (default `%LOCALAPPDATA%\AccessDeck`). |
 | `--demo` | `ACCESSDECK_DEMO=1` | Simulated tenant. |
 | `--sign-out` | – | Forget remembered accounts and exit. |
@@ -84,5 +84,5 @@ $env:ACCESSDECK_TENANT = 'contoso.onmicrosoft.com'; $env:ACCESSDECK_JUSTIFICATIO
 
 ## Local state
 
-The home folder (`%LOCALAPPDATA%\AccessDeck`, or `--home` / `ACCESSDECK_HOME`) holds the per-user config, the remembered account per tenant, the tracked TAP users per tenant, and the result of the last update check (`update-check.json`). Tokens are cached by MSAL in the operating system's protected token cache (DPAPI on Windows), never in plain files.
+The home folder (`%LOCALAPPDATA%\AccessDeck`, or `--home` / `ACCESSDECK_HOME`) holds the per-user config, the remembered account per tenant, the tracked TAP users and App consent apps per tenant, and the result of the last update check (`update-check.json`). Tokens are cached by MSAL in the operating system's protected token cache (DPAPI on Windows), never in plain files.
 

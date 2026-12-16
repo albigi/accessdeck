@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using AccessDeck.Auth;
 using AccessDeck.Config;
+using AccessDeck.Consent;
 using AccessDeck.Http;
 using AccessDeck.Pim;
 using AccessDeck.Tap;
@@ -99,6 +100,9 @@ public sealed class CoreTests
         Assert.False(AppConfig.Resolve(Options.Parse(["--no-config", "--no-update-check"], _ => null)).UpdateCheck);
 
         Assert.Throws<OptionsException>(() => AppConfig.Resolve(Options.Parse(["-c", Path.Combine(dir, "missing.json")], _ => null)));
+
+        File.WriteAllText(path, """{ "startTab": "3" }""");
+        Assert.Throws<InvalidDataException>(() => AppConfig.Load(path));
     }
 
     [Fact]
@@ -379,6 +383,128 @@ public sealed class CoreTests
             calls);
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => tap.IssueAsync([user], new TapRequest(null, 5, false), Ct));
     }
+
+    [Fact]
+    public async Task ConsentService_LoadListsAdminConsentOnlyAndResolvesAppRoles()
+    {
+        var queries = new List<string>();
+        var handler = new FakeHandler(req =>
+        {
+            queries.Add(Uri.UnescapeDataString(req.RequestUri!.PathAndQuery));
+            return req.RequestUri.AbsolutePath switch
+            {
+                var p when p.Contains("appId='app-1'") => Json(HttpStatusCode.OK, """{"id":"client-1","appId":"app-1","displayName":"CLI"}"""),
+                var p when p.Contains("appId=") => Json(HttpStatusCode.NotFound, """{"error":{"code":"Request_ResourceNotFound","message":"gone"}}"""),
+                "/v1.0/oauth2PermissionGrants" => Json(HttpStatusCode.OK,
+                    """{"value":[{"id":"g-1","consentType":"AllPrincipals","resourceId":"graph-sp","scope":"User.Read openid"}]}"""),
+                "/v1.0/servicePrincipals/client-1/appRoleAssignments" => Json(HttpStatusCode.OK, """{"value":[{"id":"a-1","resourceId":"graph-sp","appRoleId":"r-1"}]}"""),
+                "/v1.0/servicePrincipals/graph-sp" => Json(HttpStatusCode.OK, GraphCatalog),
+                _ => Json(HttpStatusCode.NotFound, "{}"),
+            };
+        });
+        var consent = new ConsentService(new RestClient(new FakeTokens(), new HttpClient(handler)));
+
+        var rows = await consent.LoadAsync([new TrackedApp("app-1", "old name"), new TrackedApp("app-2", "Deleted")], Ct);
+
+        Assert.Equal(
+            ["CLI|Delegated|openid|g-1", "CLI|Delegated|User.Read|g-1", "CLI|Application|User.Read.All|a-1"],
+            rows.Where(r => r.Error is null).Select(r => $"{r.App.DisplayName}|{r.Kind}|{r.Permission}|{r.GrantId}"));
+        Assert.All(rows.Where(r => r.Error is null), r => Assert.Equal(("client-1", "Microsoft Graph"), (r.ClientId, r.Api?.DisplayName)));
+        Assert.Contains("No enterprise app", Assert.Single(rows, r => r.App.AppId == "app-2").Error);
+        Assert.Contains("/v1.0/oauth2PermissionGrants?$filter=clientId eq 'client-1' and consentType eq 'AllPrincipals'", queries);
+    }
+
+    [Fact]
+    public async Task ConsentService_GrantMergesScopesIntoExistingGrantAndSkipsAssignedRoles()
+    {
+        var calls = new List<string>();
+        var handler = new FakeHandler(req =>
+        {
+            calls.Add($"{req.Method} {Uri.UnescapeDataString(req.RequestUri!.PathAndQuery)} {req.Content?.ReadAsStringAsync().Result}".TrimEnd());
+            return (req.Method.Method, req.RequestUri.AbsolutePath) switch
+            {
+                ("GET", "/v1.0/oauth2PermissionGrants") => Json(HttpStatusCode.OK,
+                    """{"value":[{"id":"g-1","consentType":"AllPrincipals","resourceId":"graph-sp","scope":"openid User.Read"}]}"""),
+                ("GET", _) => Json(HttpStatusCode.OK, """{"value":[{"id":"a-1","resourceId":"graph-sp","appRoleId":"r-1"}]}"""),
+                ("PATCH", _) => new HttpResponseMessage(HttpStatusCode.NoContent),
+                _ => Json(HttpStatusCode.Created, "{}"),
+            };
+        });
+        var consent = new ConsentService(new RestClient(new FakeTokens(), new HttpClient(handler)));
+        var graph = new ServicePrincipal("graph-sp", "00000003-0000-0000-c000-000000000000", "Microsoft Graph");
+        ApiPermission[] permissions =
+        [
+            new("s-1", "User.Read", PermissionKind.Delegated, ""), new("s-2", "Policy.Read.All", PermissionKind.Delegated, ""),
+            new("r-1", "User.Read.All", PermissionKind.Application, ""), new("r-2", "Policy.Read.All", PermissionKind.Application, ""),
+        ];
+
+        var results = await consent.GrantAsync([new ServicePrincipal("client-1", "app-1", "CLI")], new ApiCatalog(graph, permissions), permissions, Ct);
+
+        Assert.Equal(["Granted", "AlreadyGranted", "Granted"], results.Select(r => r.Status));
+        Assert.Contains("GET /v1.0/oauth2PermissionGrants?$filter=clientId eq 'client-1' and consentType eq 'AllPrincipals' and resourceId eq 'graph-sp'", calls);
+        Assert.Contains("""PATCH /v1.0/oauth2PermissionGrants/g-1 {"scope":"openid User.Read Policy.Read.All"}""", calls);
+        Assert.Single(calls, c => c.StartsWith("POST", StringComparison.Ordinal));
+        Assert.Contains("""POST /v1.0/servicePrincipals/graph-sp/appRoleAssignedTo {"principalId":"client-1","resourceId":"graph-sp","appRoleId":"r-2"}""", calls);
+    }
+
+    [Fact]
+    public async Task ConsentService_RevokeKeepsOtherScopesAndDeletesEmptiedGrants()
+    {
+        var calls = new List<string>();
+        var handler = new FakeHandler(req =>
+        {
+            calls.Add($"{req.Method} {req.RequestUri!.AbsolutePath} {req.Content?.ReadAsStringAsync().Result}".TrimEnd());
+            return (req.Method.Method, req.RequestUri.AbsolutePath) switch
+            {
+                // g-1 gained offline_access since the last refresh: it must be kept.
+                ("GET", "/v1.0/oauth2PermissionGrants/g-1") => Json(HttpStatusCode.OK, """{"id":"g-1","scope":"openid Policy.Read.All offline_access"}"""),
+                ("GET", "/v1.0/oauth2PermissionGrants/g-2") => Json(HttpStatusCode.OK, """{"id":"g-2","scope":"User.Read"}"""),
+                ("DELETE", var p) when p.Contains("appRoleAssignments") => Json(HttpStatusCode.NotFound, """{"error":{"code":"NotFound","message":"gone"}}"""),
+                _ => new HttpResponseMessage(HttpStatusCode.NoContent),
+            };
+        });
+        var consent = new ConsentService(new RestClient(new FakeTokens(), new HttpClient(handler)));
+        var app = new TrackedApp("app-1", "CLI");
+        ConsentRow Row(PermissionKind kind, string permission, string grant)
+            => new() { App = app, ClientId = "client-1", Kind = kind, Permission = permission, GrantId = grant };
+
+        var results = await consent.RevokeAsync(
+            [Row(PermissionKind.Delegated, "Policy.Read.All", "g-1"), Row(PermissionKind.Delegated, "User.Read", "g-2"), Row(PermissionKind.Application, "User.Read.All", "a-1")], Ct);
+
+        Assert.All(results, r => Assert.True(r.Success));
+        Assert.Contains("""PATCH /v1.0/oauth2PermissionGrants/g-1 {"scope":"openid offline_access"}""", calls);
+        Assert.Contains("DELETE /v1.0/oauth2PermissionGrants/g-2", calls);
+        Assert.Contains("DELETE /v1.0/servicePrincipals/client-1/appRoleAssignments/a-1", calls);
+    }
+
+    [Fact]
+    public async Task ConsentService_SearchSendsConsistencyLevelOnlyForAdvancedQueries()
+    {
+        var calls = new List<(string Path, string Query, bool Eventual)>();
+        var handler = new FakeHandler(req =>
+        {
+            var eventual = req.Headers.TryGetValues("ConsistencyLevel", out var v) && v.Single() == "eventual";
+            calls.Add((req.RequestUri!.AbsolutePath, Uri.UnescapeDataString(req.RequestUri.Query), eventual));
+            return req.RequestUri.AbsolutePath == "/v1.0/organization"
+                ? Json(HttpStatusCode.OK, """{"value":[{"id":"tenant-1"}]}""")
+                : Json(HttpStatusCode.OK, """{"value":[{"id":"sp-2","appId":"app-2","displayName":"Contoso Sync"},{"id":"sp-1","appId":"app-1","displayName":"Contoso HR"}]}""");
+        });
+        var consent = new ConsentService(new RestClient(new FakeTokens(), new HttpClient(handler)));
+
+        var found = await consent.SearchAsync("contoso hr", tenantOnly: true, Ct);
+
+        Assert.Equal(["Contoso HR", "Contoso Sync"], found.Select(s => s.DisplayName));
+        Assert.Equal(("/v1.0/organization", false), (calls[0].Path, calls[0].Eventual));
+        Assert.True(calls[1].Eventual);
+        Assert.Contains("$search=\"displayName:contoso\" AND \"displayName:hr\"", calls[1].Query);
+        Assert.Contains("$filter=appOwnerOrganizationId eq tenant-1", calls[1].Query);
+    }
+
+    private const string GraphCatalog = """
+        {"id":"graph-sp","appId":"00000003-0000-0000-c000-000000000000","displayName":"Microsoft Graph",
+         "oauth2PermissionScopes":[{"id":"s-1","value":"User.Read","adminConsentDisplayName":"Sign in","isEnabled":true}],
+         "appRoles":[{"id":"r-1","value":"User.Read.All","displayName":"Read users","allowedMemberTypes":["Application"],"isEnabled":true}]}
+        """;
 
     [Fact]
     public void SemVersion_FollowsSemVerPrecedence()

@@ -9,7 +9,7 @@
     "userPrincipalName": { "type": "string", "description": "Expected account; sign-in with another account is refused. B2B guest UPNs are matched. Overridden by --account." },
     "auth": { "enum": ["broker", "browser", "devicecode"], "default": "broker", "description": "Sign-in method (cockpit only)." },
     "azure": { "type": "boolean", "default": true, "description": "false skips Azure Resource Manager (directory roles and TAPs only)." },
-    "startTab": { "enum": ["pim", "tap"], "default": "pim", "description": "Tab shown at start (cockpit only)." },
+    "startTab": { "enum": ["pim", "tap", "consent"], "default": "pim", "description": "Tab shown at start (cockpit only)." },
     "updateCheck": { "type": "boolean", "default": true, "description": "false never checks GitHub for a newer AccessDeck release (cockpit only). Overridden by --no-update-check / ACCESSDECK_NO_UPDATE_CHECK." },
     "defaults": {
       "type": "object",

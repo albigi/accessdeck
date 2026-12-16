@@ -43,11 +43,31 @@ Most of these require admin consent. The *Grant admin consent* button on the Ent
 
 Azure resource roles use Azure Resource Manager (`https://management.azure.com/user_impersonation`), which needs no admin consent.
 
-## 4. Enable Temporary Access Pass (for the TAP tab)
+## 4. App consent tab (optional)
+
+The cockpit's *App consent* tab, and the equivalent `scripts\Grant-AppConsent.ps1`, grant or revoke tenant-wide admin
+consent for delegated or application permissions of any existing enterprise app, for any API. They need three
+additional delegated scopes on the Microsoft Graph Command Line Tools client: `Application.Read.All`,
+`DelegatedPermissionGrant.ReadWrite.All` and `AppRoleAssignment.ReadWrite.All`. Grant them with:
+
+```powershell
+scripts\Grant-AccessDeckConsent.ps1 -IncludeAppConsent
+```
+
+They are opt-in (not part of the default `Grant-AccessDeckConsent.ps1` run) because the client is shared by every
+Graph PowerShell user in the tenant; the scopes are still bounded by each user's own directory role, since they are
+delegated, not application permissions:
+
+| Role (activate on the PIM tab) | Can grant |
+|---|---|
+| Cloud Application Administrator, Application Administrator | Delegated permissions for **any** API, Microsoft Graph included; application permissions for any API **except Microsoft Graph** |
+| Privileged Role Administrator | Everything, including Microsoft Graph application permissions |
+
+## 5. Enable Temporary Access Pass (for the TAP tab)
 
 *Entra admin center → Protection → Authentication methods → Policies → Temporary Access Pass*: enable it, target the users (or groups) who should be able to receive a TAP, and review the settings: minimum, maximum and default lifetime, length, and **one-time use** (turn it off to allow reusable TAPs). ([Configure Temporary Access Pass](https://learn.microsoft.com/entra/identity/authentication/howto-authentication-temporary-access-pass))
 
-## 5. Roles that operators need (activate them in AccessDeck)
+## 6. Roles that operators need (activate them in AccessDeck)
 
 | Task | Minimum role |
 |---|---|
@@ -56,6 +76,7 @@ Azure resource roles use Azure Resource Manager (`https://management.azure.com/u
 | Issue or delete a TAP for administrators | **Privileged Authentication Administrator** |
 | TAP *Discover* (find users that have a TAP) | **Reports Reader**, Security Reader or Global Reader |
 | Grant the admin consent (step 3) | Privileged Role Administrator or Global Administrator |
+| Grant or revoke app consent (App consent tab, step 4) | **Cloud Application Administrator** or Application Administrator; Privileged Role Administrator for Microsoft Graph application permissions |
 
 A typical workflow: start AccessDeck, activate *Authentication Administrator* on the PIM tab, then switch to the TAP tab with **Tab**.
 

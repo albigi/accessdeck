@@ -4,7 +4,7 @@ using AccessDeck.Auth;
 
 namespace AccessDeck.Config;
 
-public enum StartTab { Pim, Tap }
+public enum StartTab { Pim, Tap, Consent }
 
 /// <summary>Thrown for invalid command-line arguments or environment variables.</summary>
 public sealed class OptionsException(string message) : Exception(message);
@@ -62,7 +62,7 @@ public sealed class Options
         new("tap-reusable", null, null, false, false, (o, v) => o.TapUsableOnce = !Flag(v)),
         new("tap-user", null, "upn", true, true, (o, v) => o.TapUsers.Add(v)),
         new("no-azure", null, null, true, false, (o, v) => o.Azure = !Flag(v)),
-        new("tab", null, "pim|tap", true, false, (o, v) => o.Tab = ParseTab(v)),
+        new("tab", null, "pim|tap|consent", true, false, (o, v) => o.Tab = ParseTab(v)),
         new("no-update-check", null, null, true, false, (o, v) => o.UpdateCheck = !Flag(v)),
         new("home", null, "dir", false, false, (o, v) => o.Home = v),
         new("demo", null, null, true, false, (o, v) => o.Demo = Flag(v)),
@@ -157,7 +157,7 @@ public sealed class Options
               --tap-user <upn>       Track a user on the TAP tab (repeatable).
 
         Other
-              --tab pim|tap          Tab shown at start.
+              --tab pim|tap|consent  Tab shown at start.
               --no-update-check      Don't check GitHub for a newer release (overrides updateCheck).
               --home <dir>           Folder for local state, sign-in records and the user config (default %LOCALAPPDATA%\AccessDeck).
               --demo                 Simulated tenant; explore the UI without signing in.
@@ -191,7 +191,7 @@ public sealed class Options
             : throw new OptionsException($"Unknown auth mode '{v}' (broker, browser, devicecode).");
 
     private static StartTab ParseTab(string v)
-        => Enum.TryParse<StartTab>(v, ignoreCase: true, out var t) && Enum.IsDefined(t) ? t : throw new OptionsException($"Unknown tab '{v}' (pim, tap).");
+        => Enum.TryParse<StartTab>(v, ignoreCase: true, out var t) && Enum.IsDefined(t) ? t : throw new OptionsException($"Unknown tab '{v}' (pim, tap, consent).");
 
     internal static FavoriteRole ParseAzureRole(string v)
     {

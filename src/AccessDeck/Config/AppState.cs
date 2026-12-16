@@ -4,8 +4,10 @@ namespace AccessDeck.Config;
 
 public sealed record TrackedUser(string Id, string UserPrincipalName, string DisplayName);
 
+public sealed record TrackedApp(string AppId, string DisplayName);
+
 /// <summary>
-/// Per-user local state (%LOCALAPPDATA%\AccessDeck, or $ACCESSDECK_HOME): TAP users tracked in the cockpit,
+/// Per-user local state (%LOCALAPPDATA%\AccessDeck, or $ACCESSDECK_HOME): TAP users and apps tracked in the cockpit,
 /// persisted sign-in records and an optional user-level accessdeck.json. Never contains TAP codes or tokens.
 /// </summary>
 public sealed class AppState
@@ -15,6 +17,8 @@ public sealed class AppState
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     public List<TrackedUser> TrackedTapUsers { get; set; } = [];
+
+    public List<TrackedApp> TrackedApps { get; set; } = [];
 
     public static string Directory
     {

@@ -31,6 +31,9 @@ public sealed partial class TokenProvider : ITokenProvider
 
     public static readonly string[] ArmScopes = ["https://management.azure.com/.default"];
 
+    /// <summary>App consent tab (requested on first use only; see Grant-AccessDeckConsent.ps1 -IncludeAppConsent).</summary>
+    public static readonly string[] ConsentScopes = Graph("Application.Read.All", "DelegatedPermissionGrant.ReadWrite.All", "AppRoleAssignment.ReadWrite.All");
+
     private readonly string _tenantId;
     private readonly AuthMode _mode;
     private readonly string? _loginHint;
