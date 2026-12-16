@@ -250,14 +250,15 @@ public sealed class CockpitUiTests
         // Apps: HR Sync (2 grants), Portal (none), Graph Command Line Tools (4 delegated grants: offline_access, openid, profile, User.Read).
         var screens = Drive(app, window,
         [
-            ("loaded", "6 admin-consented", [Key.End.WithCtrl]),
+            // Select the last app, then move the cursor away: the selection (and F2's target) stays.
+            ("loaded", "6 admin-consented", [Key.End.WithCtrl, Key.Space, Key.Home.WithCtrl]),
             ("selected", "Command Line Tools (4)", [Key.F2]),
             ("grant-dialog", "Policy.Read.All", [.. Type("policy"), Key.Enter]),
             ("filtered", "1 delegated permission(s)", [Key.Space]),
             ("marked", null, [Key.G.WithAlt]),
             ("grant-confirm", "permissions to Microsoft Graph Command Line Tools", [Key.G.WithAlt]),
-            // ↓ from the last app reaches the apps' button bar, then the grants; Policy.Read.All sorts between openid and profile: row 2.
-            ("granted", "Command Line Tools (5)", [Key.CursorDown, Key.CursorDown, Key.CursorDown, Key.CursorDown, Key.Space, Key.F3]),
+            // ↓ from the first app passes the other apps and the button bar into the grants; Policy.Read.All sorts between openid and profile: row 2.
+            ("granted", "Command Line Tools (5)", [Key.CursorDown, Key.CursorDown, Key.CursorDown, Key.CursorDown, Key.CursorDown, Key.CursorDown, Key.Space, Key.F3]),
             ("revoke-confirm", "Revoke 1 permission(s)", [Key.R.WithAlt]),
             ("revoked", "6 admin-consented", [Key.F4]),
             ("add-dialog", "Add apps to track", [.. Type("reporting"), Key.Enter]),
@@ -272,6 +273,7 @@ public sealed class CockpitUiTests
         Assert.Contains("Admin consent · Contoso HR Sync (2)", screens["loaded"]);
         Assert.Contains("User.Read.All", screens["loaded"]);
         Assert.DoesNotContain("User.Read.All", screens["selected"]);
+        Assert.Contains("(•) Microsoft Graph Command Line Tools", screens["selected"]);
         Assert.Contains("4 delegated", screens["selected"]);
         Assert.Contains("Grant to: Microsoft Graph Command Line Tools", screens["grant-dialog"]);
         Assert.Contains("Delegated: Policy.Read.All", screens["grant-confirm"]);

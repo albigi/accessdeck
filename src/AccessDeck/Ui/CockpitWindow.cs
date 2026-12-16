@@ -73,6 +73,8 @@ public sealed class CockpitWindow : Window
     private List<TapUserRow> _tapRows = [];
     private List<ConsentRow> _consentRows = [];
     private List<ConsentApp> _consentApps = [];
+    /// <summary>App ID of the app whose grants are shown (picked with Space/Enter, independent of the row cursor).</summary>
+    private string? _selectedAppId;
     private List<ConsentRow> _grantRows = [];
     private DateTimeOffset? _pimRefreshed, _tapRefreshed, _consentRefreshed;
     /// <summary>App consent loads on first visit to its tab, so users who never open it are never asked for its scopes.</summary>
@@ -141,12 +143,7 @@ public sealed class CockpitWindow : Window
         _tapFrame.Add(_tapTable, ButtonBar(tapBar));
         _tapTab = new View { X = 0, Y = 0, Width = Dim.Fill(), Height = Dim.Fill(), CanFocus = true, Visible = false };
         _tapTab.Add(_tapFrame);
-        // Sized to the tracked apps (plus border, header and button bar), at most half the tab; the grants take the rest.
-        _appsFrame = new FrameView
-        {
-            Title = "Tracked apps", X = 0, Y = 0, Width = Dim.Fill(),
-            Height = Dim.Func(_ => Math.Min(Math.Max(_consentApps.Count, 1) + 5, Math.Max(7, _consentTab!.Viewport.Height / 2))),
-        };
+        _appsFrame = new FrameView { Title = "Tracked apps", X = 0, Y = 0, Width = Dim.Fill(), Height = Dim.Percent(50) };
         _appsFrame.Add(_appsTable, ButtonBar(appsBar));
         _grantsFrame = new FrameView { Title = "Admin consent", X = 0, Y = Pos.Bottom(_appsFrame), Width = Dim.Fill(), Height = Dim.Fill() };
         _grantsFrame.Add(_grantsTable, ButtonBar(grantsBar));
@@ -205,7 +202,12 @@ public sealed class CockpitWindow : Window
 
         // Focus is shown with text colour/style only; no inverted backgrounds for the focused section, button or row.
         SetScheme(Flat(GetScheme()));
-        foreach (var table in new[] { _eligibleTable, _activeTable, _tapTable, _appsTable, _grantsTable }) table.SetScheme(Flat(GetScheme(), focusStyle: RowCursorStyle));
+        foreach (var table in new[] { _eligibleTable, _activeTable, _tapTable, _appsTable, _grantsTable })
+        {
+            table.SetScheme(Flat(GetScheme(), focusStyle: RowCursorStyle));
+            // Headers use the focus attribute of the focused table: bold only, the underline is the row cursor's.
+            table.Style.HeaderScheme = Flat(GetScheme());
+        }
         ConfigureEligibleTable();
         ConfigureActiveTable();
         ConfigureTapTable();
@@ -655,15 +657,28 @@ public sealed class CockpitWindow : Window
 
     private const int GrantTypeColumn = 2;
 
-    private ConsentApp? SelectedApp => _appsTable.Value?.SelectedCell.Y is int i && i >= 0 && i < _consentApps.Count ? _consentApps[i] : null;
+    private bool IsSelected(ConsentApp a) => string.Equals(a.App.AppId, _selectedAppId, StringComparison.OrdinalIgnoreCase);
+
+    private ConsentApp? SelectedApp => _consentApps.Find(IsSelected);
 
     private void ConfigureConsentTables()
     {
-        _appsTable.ValueChanged += (_, _) => ShowSelectedApp();
+        // Space/Enter pick the app under the cursor (one at a time), so ↓ can move on to its grants without changing it.
+        void SelectApp()
+        {
+            var row = _appsTable.Value?.SelectedCell.Y ?? -1;
+            if (row < 0 || row >= _consentApps.Count) return;
+            _selectedAppId = _consentApps[row].App.AppId;
+            _appsTable.SetNeedsDraw();
+            ShowSelectedApp();
+        }
+        _appsTable.KeyDown += (_, key) => { if (key == Key.Space) { SelectApp(); key.Handled = true; } };
+        _appsTable.Accepting += (_, e) => { SelectApp(); e.Handled = true; };
         _appsTable.Style.RowColorGetter = args =>
         {
             if (args.RowIndex < 0 || args.RowIndex >= _consentApps.Count) return null!;
             var a = _consentApps[args.RowIndex];
+            if (IsSelected(a)) return Tint(_appsTable, PendingColor);
             if (a.Error is not null) return Tint(_appsTable, new Color(ColorName16.Red));
             return a.HasGrants ? null! : Tint(_appsTable, new Color(ColorName16.Gray));
         };
@@ -677,15 +692,15 @@ public sealed class CockpitWindow : Window
         SetConsentSources();
     }
 
-    /// <summary>Rebuilds the apps table from <see cref="_consentRows"/>, keeping the selected app (or the cursor row).</summary>
+    /// <summary>Rebuilds the apps table from <see cref="_consentRows"/>, keeping the cursor and the selected app (else the app under the cursor).</summary>
     private void SetConsentSources()
     {
-        var selected = SelectedApp?.App.AppId;
         var cursor = Math.Max(0, _appsTable.Value?.SelectedCell.Y ?? 0);
         _consentApps = _consentRows.GroupBy(r => r.App.AppId, StringComparer.OrdinalIgnoreCase)
             .Select(g => new ConsentApp(g.First().App, g.ToList())).ToList();
         _appsTable.Table = new EnumerableTableSource<ConsentApp>(_consentApps, new Dictionary<string, Func<ConsentApp, object>>
         {
+            [" "] = a => IsSelected(a) ? "(•)" : "( )",
             ["App"] = a => a.App.DisplayName,
             ["App ID"] = a => a.App.AppId,
             ["Admin consent"] = a =>
@@ -698,13 +713,16 @@ public sealed class CockpitWindow : Window
             },
         });
         _appsTable.Update();
-        var row = _consentApps.FindIndex(a => string.Equals(a.App.AppId, selected, StringComparison.OrdinalIgnoreCase));
-        if (_consentApps.Count > 0) _appsTable.SetSelection(0, row >= 0 ? row : Math.Min(cursor, _consentApps.Count - 1), false, null!);
+        if (_consentApps.Count > 0)
+        {
+            cursor = Math.Min(cursor, _consentApps.Count - 1);
+            _appsTable.SetSelection(0, cursor, false, null!);
+            if (SelectedApp is null) _selectedAppId = _consentApps[cursor].App.AppId;
+        }
         ShowSelectedApp();
-        _consentTab.SetNeedsLayout();
     }
 
-    /// <summary>Shows the grants of the app under the cursor; checks stay on their rows, but only the shown ones are revoked.</summary>
+    /// <summary>Shows the grants of the selected app; checks stay on their rows, but only the shown ones are revoked.</summary>
     private void ShowSelectedApp()
     {
         _grantRows = SelectedApp is { HasGrants: true } a ? a.Rows : [];
@@ -1236,7 +1254,7 @@ public sealed class CockpitWindow : Window
 
     private void GrantConsent()
     {
-        if (SelectedApp is not { } selected) { Log("Add an app with Add apps (F4), select it, then F2."); return; }
+        if (SelectedApp is not { } selected) { Log("Add an app with Add apps (F4), select it (Space), then F2."); return; }
         if (selected.ClientId is not { } clientId) { Log($"⚠ Cannot grant to {selected.App.DisplayName}: {selected.Error}"); return; }
         var client = new ServicePrincipal(clientId, selected.App.AppId, selected.App.DisplayName);
         if (Dialogs.GrantPermissions(_app, _ctx.Consent, client, _consentRows, Log) is not { } picked) return;
@@ -1296,7 +1314,7 @@ public sealed class CockpitWindow : Window
 
     private void UntrackApp()
     {
-        if (SelectedApp is not { } selected) { Log("Select an app to stop tracking, then Untrack (F7)."); return; }
+        if (SelectedApp is not { } selected) { Log("Select an app to stop tracking (Space), then Untrack (F7)."); return; }
         if (!Dialogs.Confirm(_app, "Stop tracking", $"Stop tracking {selected.App.DisplayName}? Its permissions are not changed.", "_Untrack")) return;
         _ctx.State.TrackedApps.RemoveAll(a => string.Equals(a.AppId, selected.App.AppId, StringComparison.OrdinalIgnoreCase));
         SaveState();

@@ -447,7 +447,7 @@ internal static class Dialogs
               F9  save the tracked users to "tap.users" in the config file (tracked on every start)
 
             App consent tab                     (buttons: Grant, Add apps, Untrack, Refresh / Revoke, Clear checks)
-              Top: one row per tracked enterprise app; the row under the cursor is the selected app.
+              Top: one row per tracked enterprise app; Space/Enter selects the app (•) whose permissions are shown.
               Bottom: the selected app's tenant-wide (admin) consented permissions, per API.
               Type    Delegated = for signed-in users (cyan)   Application = app-only, no signed-in user (magenta)
               F2  grant permissions of an API (Microsoft Graph by default) to the selected app
